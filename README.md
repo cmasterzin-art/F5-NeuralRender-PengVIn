@@ -1,50 +1,53 @@
-# F5 Neural Rendering no PengVIn (Linux), versão de teste
+# F5 Neural Rendering for PengVIn (Linux), test build
 
-Porte para Linux do [F5 de JanBlade](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass) v0.1.43, ligado ao PengVIn. É um projeto da comunidade, sem relação com JanBlade, PengVIn ou NVIDIA.
+[Português](README.pt-BR.md)
 
-## Você precisa de
+A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass) v0.1.43, hooked into PengVIn. This is a community project, not affiliated with JanBlade, PengVIn or NVIDIA.
 
-- **GeForce RTX 40 ou RTX 50.** Só a RTX 5070 foi testada. As outras são experimentais: antes de instalar, o instalador roda a rede na sua placa e só continua se o resultado bater com o da 5070. RTX 20, RTX 30 e AMD não funcionam.
-- PengVIn já instalado e abrindo o jogo, com o driver NVK dele e **DLSS** como upscaler. O mod foi feito para a revisão `ea4357c8`; em outra, o instalador avisa se não servir.
-- Um Linux recente (glibc 2.43 ou mais nova), com `git`, `cargo`, `cc`, `glslangValidator`, `python3` e `numpy`.
-- **A sua cópia da `nvngx_dlssnr.dll`, versão 310.9.16.** Ela não vem aqui porque é da NVIDIA e não pode ser repassada. O instalador confere a versão.
+## What you need
 
-## Instalar
+- **A GeForce RTX 40 or RTX 50 card.** Only the RTX 5070 has been tested. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20, RTX 30 and AMD are not supported.
+- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. The mod was made for PengVIn revision `ea4357c8`; on another one, the installer tells you if it doesn't fit.
+- An up-to-date Linux (glibc 2.43 or newer), with `git`, `cargo`, `cc`, `glslangValidator`, `python3` and `numpy`.
+- **Your own copy of `nvngx_dlssnr.dll`, version 310.9.16.** It is not included because it belongs to NVIDIA and can't be redistributed. The installer checks the version.
 
-1. Baixe este repositório (**Code → Download ZIP**, ou `git clone`) e coloque a `nvngx_dlssnr.dll` dentro da pasta.
-2. Feche o jogo e o launcher, abra um terminal nesta pasta e rode:
+## Install
 
-```bash
-bash instalar.sh
-```
-
-Ele gera a rede a partir da DLL, testa a rede na placa e compila o PengVIn com o F5. A compilação leva alguns minutos, e mais na primeira vez. Depois disso esta pasta pode ser apagada.
-
-## Usar
-
-Abra **PengVIn com F5** no menu de aplicativos. No jogo, **Insert** abre o menu do F5. O PengVIn oficial continua como estava, e os jogos salvos são os mesmos.
-
-- **NR Pass at** escolhe onde o efeito roda. **Before Super Resolution** é o mais leve. **After** e **Finished Picture** rodam no tamanho da tela e custam bem mais.
-- Ficou pesado? Use 1 passe, depois **Before Super Resolution**, depois **Model resolution** menor.
-- Pele com manchas? Baixe **Skin Structure** e **Local Structure** para 1.
-
-## O que ainda não se sabe
-
-- Se funciona e com que velocidade em qualquer placa que não seja a RTX 5070. Mande as linhas `Placa:` e `Tempo por passe` que o instalador mostra.
-- **Finished Picture** é novo e ainda não foi testado dentro do jogo.
-- A saída em monitor HDR não foi testada.
-- Optical F5Low, Superior Scaling com DLSS privado e "Run the model before Super Resolution" não existem no Linux.
-
-## Relatar um problema
-
-Diga a placa, a opção usada, a resolução e o que apareceu. Se puder, mande uma captura e o registro mais novo de `~/.local/state/PengVIn/runs/`. Leia o registro antes de mandar: ele pode ter o nome do seu usuário nos caminhos.
-
-## Remover
+1. Download the ZIP from [Releases](https://github.com/cmasterzin-art/F5-NeuralRender-PengVIn/releases), extract it and put `nvngx_dlssnr.dll` in the folder.
+2. Close the game and the launcher, open a terminal in the folder and run:
 
 ```bash
-~/.local/share/PengVIn-F5/f5-pengvin --remover
+bash install.sh
 ```
 
-## Licença
+It generates the network from the DLL, tests it on your GPU and builds PengVIn with F5. The build took about 6 minutes on a Ryzen 5 5500, and can take longer the first time. After that you can delete the folder.
 
-GPL-3.0. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data` e `plan` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITOS.md`.
+## Use
+
+Open **PengVIn with F5** from your app menu. In game, **Insert** opens the F5 menu. Your official PengVIn stays as it was, and your saves are shared.
+
+- **NR Pass at** chooses where the effect runs. **Before Super Resolution** is the lightest. **After** and **Finished Picture** run at screen size and cost much more.
+- Too slow? Use 1 pass, then **Before Super Resolution**, then a lower **Model resolution**.
+- Blotchy skin? Lower **Skin Structure** and **Local Structure** to 1.
+
+## Known gaps
+
+- Whether it works, and how fast, on anything other than the RTX 5070.
+- **Finished Picture** is new and has not been tested in game yet.
+- Output to an HDR display has not been tested.
+- There is still some light flickering.
+- Optical F5Low, Superior Scaling with a private DLSS and "Run the model before Super Resolution" are not available on Linux.
+
+## Report a problem
+
+Open an issue with your GPU, resolution, the settings you used, what you saw, and the `GPU:` and `Time per pass` lines from the installer. If you can, add a screenshot and the newest log from `~/.local/state/PengVIn/runs/`. Read the log before sending it: its paths can contain your user name. Never attach the NVIDIA DLL.
+
+## Remove
+
+```bash
+~/.local/share/PengVIn-F5/f5-pengvin --remove
+```
+
+## License
+
+GPL-3.0. You can share this folder with its license files, **without** the DLL and without the `data` and `plan` files the installer generates. The source code is in `fonte/`, the PengVIn patch in `patch/`. Credits are in [CREDITS.md](CREDITS.md). Built with help from Claude (AI).

@@ -1,5 +1,7 @@
 # F5 Neural Rendering no PengVIn (Linux), versão de teste
 
+[English](README.md)
+
 Porte para Linux do [F5 de JanBlade](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass) v0.1.43, ligado ao PengVIn. É um projeto da comunidade, sem relação com JanBlade, PengVIn ou NVIDIA.
 
 ## Você precisa de
@@ -11,18 +13,18 @@ Porte para Linux do [F5 de JanBlade](https://github.com/janblade/OptiScaler-F5-D
 
 ## Instalar
 
-1. Coloque a `nvngx_dlssnr.dll` nesta pasta.
+1. Baixe o ZIP em [Releases](https://github.com/cmasterzin-art/F5-NeuralRender-PengVIn/releases), extraia e coloque a `nvngx_dlssnr.dll` na pasta.
 2. Feche o jogo e o launcher, abra um terminal nesta pasta e rode:
 
 ```bash
-bash instalar.sh
+bash install.sh
 ```
 
-Ele gera a rede a partir da DLL, testa a rede na placa e compila o PengVIn com o F5. A compilação leva alguns minutos, e mais na primeira vez. Depois disso esta pasta pode ser apagada.
+O instalador está em inglês. Ele gera a rede a partir da DLL, testa a rede na placa e compila o PengVIn com o F5. A compilação leva alguns minutos, e mais na primeira vez. Depois disso esta pasta pode ser apagada.
 
 ## Usar
 
-Abra **PengVIn com F5** no menu de aplicativos. No jogo, **Insert** abre o menu do F5. O PengVIn oficial continua como estava, e os jogos salvos são os mesmos.
+Abra **PengVIn with F5** no menu de aplicativos. No jogo, **Insert** abre o menu do F5. O PengVIn oficial continua como estava, e os jogos salvos são os mesmos.
 
 - **NR Pass at** escolhe onde o efeito roda. **Before Super Resolution** é o mais leve. **After** e **Finished Picture** rodam no tamanho da tela e custam bem mais.
 - Ficou pesado? Use 1 passe, depois **Before Super Resolution**, depois **Model resolution** menor.
@@ -30,7 +32,7 @@ Abra **PengVIn com F5** no menu de aplicativos. No jogo, **Insert** abre o menu 
 
 ## O que ainda não se sabe
 
-- Se funciona e com que velocidade em qualquer placa que não seja a RTX 5070. Mande as linhas `Placa:` e `Tempo por passe` que o instalador mostra.
+- Se funciona e com que velocidade em qualquer placa que não seja a RTX 5070. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
 - **Finished Picture** é novo e ainda não foi testado dentro do jogo.
 - A saída em monitor HDR não foi testada.
 - Optical F5Low, Superior Scaling com DLSS privado e "Run the model before Super Resolution" não existem no Linux.
@@ -42,9 +44,9 @@ Diga a placa, a opção usada, a resolução e o que apareceu. Se puder, mande u
 ## Remover
 
 ```bash
-~/.local/share/PengVIn-F5/f5-pengvin --remover
+~/.local/share/PengVIn-F5/f5-pengvin --remove
 ```
 
 ## Licença
 
-GPL-3.0. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data` e `plan` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITOS.md`.
+GPL-3.0. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data` e `plan` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITS.md`.

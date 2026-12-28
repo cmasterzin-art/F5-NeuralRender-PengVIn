@@ -4,7 +4,7 @@
 import array, glob, math, os, re, shutil, subprocess, sys, tempfile
 W, H = 1920, 1080; aqui = os.path.dirname(os.path.abspath(__file__)); f5 = os.path.abspath(sys.argv[1]); ref = aqui + '/referencia-5070'
 icd = glob.glob(os.environ.get('PENGVIN_HOME', os.path.expanduser('~/.local/share/PengVIn')) + '/deps/nvk-inst/share/vulkan/icd.d/nouveau_icd.*.json')
-if not icd: print('Não encontrei o driver NVK do PengVIn.'); sys.exit(2)
+if not icd: print('PengVIn\'s NVK driver was not found.'); sys.exit(2)
 def picture():
     out = bytearray(W * H * 3); seed = 1
     for y in range(H):
@@ -28,15 +28,15 @@ with tempfile.TemporaryDirectory() as t:
     shutil.copyfile(aqui + '/prova', t + '/prova'); os.chmod(t + '/prova', 0o700)  # a ZIP can lose the permission
     env = dict(os.environ, F5_HOME=t, F5_MODEL=f5 + '/neural', NVK_EXPERIMENTAL='dlss', VK_DRIVER_FILES=icd[0])
     try: r = subprocess.run([t + '/prova', f5 + '/libf5.so', str(W), str(H), '1280', '720', t + '/in', t + '/out', '30'], env=env, capture_output=True, text=True, errors='replace', timeout=100)
-    except subprocess.TimeoutExpired: print('A placa não respondeu a tempo.'); sys.exit(2)
-    placa = re.search(r'^device (.*)', r.stdout, re.M); print('Placa:', placa[1] if placa else 'não encontrada')
+    except subprocess.TimeoutExpired: print('The GPU did not answer in time.'); sys.exit(2)
+    placa = re.search(r'^device (.*)', r.stdout, re.M); print('GPU:', placa[1] if placa else 'not found')
     if r.returncode or not os.path.exists(t + '/out'): print((r.stdout + r.stderr)[-1500:]); sys.exit(2)
     d = open(t + '/out', 'rb').read(); change = float(re.search(r'mean change vs input ([\d.]+)', r.stdout)[1]); ms = re.search(r'gpu ([\d.]+) ms', r.stdout)[1]
-if change < .002: print('A rede não rodou nesta placa.\n' + '\n'.join(l for l in (r.stdout + r.stderr).splitlines() if 'F5-NVK' in l or 'rror' in l)[-1500:]); sys.exit(1)
+if change < .002: print('The network did not run on this GPU.\n' + '\n'.join(l for l in (r.stdout + r.stderr).splitlines() if 'F5-NVK' in l or 'rror' in l)[-1500:]); sys.exit(1)
 got = reduce(d)
-if '--gravar' in sys.argv: open(ref, 'wb').write(got); print('referência gravada', len(got)); sys.exit(0)
+if '--gravar' in sys.argv: open(ref, 'wb').write(got); print('reference saved', len(got)); sys.exit(0)
 want = open(ref, 'rb').read(); n = 240 * 135 * 3 * 2
 a, b = (array.array('H', x[:n]) for x in (got, want)); blocks = sorted(abs(p - q) / 16 for p, q in zip(a, b)); mean = sum(blocks) / len(blocks); worst = blocks[int(len(blocks) * .999)]
 e = sum((p - q) ** 2 for p, q in zip(got[n:], want[n:])) / len(want[n:]); psnr = 99 if e == 0 else 10 * math.log10(65025 / e)
 ok = mean < .5 and worst < 4 and psnr > 38
-print(f'Tempo por passe em 1080p: {ms} ms. Diferença para a RTX 5070: média {mean:.3f}, pior {worst:.2f}, detalhe {psnr:.1f} dB: {"igual o bastante" if ok else "DIFERENTE"}'); sys.exit(0 if ok else 1)
+print(f'Time per pass at 1080p: {ms} ms. Difference from the RTX 5070: mean {mean:.3f}, worst {worst:.2f}, detail {psnr:.1f} dB: {"close enough" if ok else "DIFFERENT"}'); sys.exit(0 if ok else 1)

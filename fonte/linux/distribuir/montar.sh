@@ -3,7 +3,7 @@
 set -euo pipefail
 D=$(dirname "$(realpath "$0")"); F=$(realpath "$D/../.."); S=$(realpath -m "$1"); [[ ! -e $S ]] || { echo "$S já existe" >&2; exit 1; }
 mkdir -p "$S"/{f5/neural,rede,licencas,fonte/linux}
-cp -- "$D"/{instalar.sh,LEIA-ME.md,CREDITOS.md} "$F/f5-pengvin" "$S/"; cp -r -- "$F/patch" "$S/patch"; cp -r -- "$D/prova" "$S/prova"
+cp -- "$D"/{install.sh,README.md,README.pt-BR.md,CREDITS.md} "$S/"; cp -- "$F/f5/LICENSE" "$S/LICENSE"; cp -- "$D/gitignore" "$S/.gitignore"; echo "* -text" > "$S/.gitattributes"; python3 -I "$D/traduzir.py" "$F/f5-pengvin" "$S/f5-pengvin"; chmod 755 "$S/f5-pengvin" "$S/install.sh"; cp -r -- "$F/patch" "$S/patch"; cp -r -- "$D/prova" "$S/prova"
 cp -r -- "$F"/f5/{mod,dados,LICENSE} "$S/f5/"; cp -- "$F"/f5/neural/{g.cubin,g89.cubin,frame.spv} "$S/f5/neural/"
 python3 -I - "$F/f5/libf5.so" "$S/f5/libf5.so" "$F" <<'P'
 import sys
@@ -24,8 +24,8 @@ for d, _, names in os.walk(root):
         p = os.path.join(d, n); s = open(p, 'rb').read()
         if home.encode() in s: open(p, 'wb').write(s.replace(home.encode(), os.path.relpath(os.path.dirname(root), d).encode()))
 P
-cat > "$S/fonte/LEIA-ME.md" <<'T'
-Fonte de `f5/libf5.so`, para quem quiser recompilar. Numa pasta de trabalho: `linux/` daqui; o F5 na revisão 48a5c9ef, com `f5-linux.patch` aplicado, em `upstream/f5/`; `motor/data` e `modelo/CC_SMALL_FP8.bin` gerados da sua DLL (veja `../rede/gerar.sh`); e o `ptxas` do CUDA da NVIDIA em `ferramentas/`. Depois, `linux/pacote.sh`. O patch do PengVIn está em `../patch/`.
+cat > "$S/fonte/README.md" <<'T'
+Source of `f5/libf5.so`, for anyone who wants to rebuild it. In a work folder: `linux/` from here; F5 at revision 48a5c9ef, with `f5-linux.patch` applied, in `upstream/f5/`; `motor/data` and `modelo/CC_SMALL_FP8.bin` generated from your DLL (see `../rede/gerar.sh`); and `ptxas` from NVIDIA's CUDA in `ferramentas/`. Then run `linux/pacote.sh`. The PengVIn patch is in `../patch/`.
 T
 ! grep -rlaE "$USER|$HOME" "$S" || { echo 'há dados pessoais nos arquivos acima' >&2; exit 1; }
 ! find "$S" \( -name data -o -name plan -path '*neural*' -o -iname '*.dll' -o -name 'ptxas*' -o -name '*.bin' \) | grep . || { echo 'há arquivos da NVIDIA acima' >&2; exit 1; }

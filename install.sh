@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# bash install.sh [path to nvngx_dlssnr.dll]: installs F5 as a profile next to PengVIn. The official PengVIn is not changed.
+set -uo pipefail
+aqui=$(dirname "$(realpath "$0")"); P=${PENGVIN_HOME:-"$HOME/.local/share/PengVIn"}; X=${F5_DESTINO:-"$HOME/.local/share/PengVIn-F5"}
+para() { printf '\n%s\n' "$1" >&2; exit 1; }
+((EUID)) || para 'Run this as your own user, without sudo.'
+PATH=${CARGO_HOME:-$HOME/.cargo}/bin:$PATH
+[[ -e $P/current ]] || para "Install PengVIn first ($P/current was not found)."
+falta=(); for c in python3 git cargo cc glslangValidator flock sha256sum; do command -v "$c" >/dev/null || falta+=("$c"); done
+python3 -c 'import numpy' 2>/dev/null || falta+=('numpy for Python (Arch: python-numpy; Fedora and Ubuntu: python3-numpy)')
+((${#falta[@]} == 0)) || para "Install these first: $(printf '%s, ' "${falta[@]}" | sed 's/, $//')."
+placa=
+for d in /sys/bus/pci/devices/*; do
+  [[ $(<"$d/vendor") == 0x10de ]] || continue
+  n=$(($(<"$d/device")))
+  if ((n == 0x2f04)); then placa=tested; break; fi
+  if ((n >= 0x2680 && n <= 0x28ff)); then placa='RTX 40'; elif ((n >= 0x2b80 && n <= 0x2dff || n >= 0x2f00 && n <= 0x2f7f)); then placa='RTX 50'; fi
+done
+[[ $placa ]] || para 'This version is for GeForce RTX 40 and RTX 50 cards, and none was found in this computer.'
+if [[ $placa != tested ]]; then
+  printf '\nYour card is an %s model that has not been tested yet; only the RTX 5070 has.\nBefore installing, a short test runs the network on it. At worst, it can freeze the display and force a reboot.\nSave your work and close your games.\n' "$placa"
+  read -r -p 'Continue? [y/N] ' r || r=; [[ $r == [yYsS]* ]] || para 'Nothing was installed.'
+fi
+(cd "$aqui/f5" && sha256sum --quiet -c SHA256SUMS) || para 'The files in this folder are incomplete or damaged. Download it again.'
+python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$aqui/f5/libf5.so" || para 'The F5 library does not load on this system. It needs glibc 2.43 or newer, freetype and vulkan-icd-loader.'
+[[ ! -e $X/linux ]] || para "$X is the development folder of the mod. It was left alone."
+certa() { [[ -f $1/data && -f $1/plan ]] && (cd "$1" && sha256sum --quiet -c "$aqui/rede/rede.sha256") >/dev/null 2>&1; }
+dll=${1:-$aqui/nvngx_dlssnr.dll}
+certa "$X/f5/neural" || [[ -f $dll ]] || para "nvngx_dlssnr.dll version 310.9.16 is missing. Put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll"
+echo "==> Copying to $X"
+mkdir -p "$X/f5" && cp -r -- "$aqui/f5/." "$X/f5/" && rm -rf -- "${X:?}/patch" && cp -r -- "$aqui/patch" "$X/patch" && cp -- "$aqui/f5-pengvin" "$X/.f5-pengvin" && chmod 755 "$X/.f5-pengvin" && mv -fT -- "$X/.f5-pengvin" "$X/f5-pengvin" || para 'Could not copy the files.'
+if ! certa "$X/f5/neural"; then echo '==> Generating the network from your DLL'; bash "$aqui/rede/gerar.sh" "$dll" "$X/f5/neural" || para 'Could not generate the network.'; fi
+echo '==> Testing the network on your GPU'
+python3 "$aqui/prova/prova.py" "$X/f5" || para 'The network did not give the expected result on this GPU, so F5 was not installed. Please open a GitHub issue with the lines above.'
+exec "$X/f5-pengvin"

@@ -1,0 +1,11 @@
+# Arquivos da NVIDIA: nunca vão para o repositório
+*.dll
+/f5/neural/data
+/f5/neural/plan
+*.bin
+ptxas
+/build/
+/porte/
+/perfil/
+/logs/
+__pycache__/

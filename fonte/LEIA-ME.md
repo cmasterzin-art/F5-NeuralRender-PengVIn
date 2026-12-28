@@ -1,1 +1,0 @@
-Fonte de `f5/libf5.so`, para quem quiser recompilar. Numa pasta de trabalho: `linux/` daqui; o F5 na revisão 48a5c9ef, com `f5-linux.patch` aplicado, em `upstream/f5/`; `motor/data` e `modelo/CC_SMALL_FP8.bin` gerados da sua DLL (veja `../rede/gerar.sh`); e o `ptxas` do CUDA da NVIDIA em `ferramentas/`. Depois, `linux/pacote.sh`. O patch do PengVIn está em `../patch/`.
