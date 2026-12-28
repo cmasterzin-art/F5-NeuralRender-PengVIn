@@ -1,0 +1,6 @@
+name = "F5"
+version = "0.1.43"
+author = "JanBlade"
+description = "F5 Neural Rendering. Insert opens its menu."
+library = "libf5_mod.so"
+enabled = true

@@ -1,0 +1,526 @@
+diff --git a/OptiScaler/Config.cpp b/OptiScaler/Config.cpp
+index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..b73287a775618f82c4223962a01a18f5a2e228ae 100644
+--- a/OptiScaler/Config.cpp
++++ b/OptiScaler/Config.cpp
+@@ -3348,7 +3348,7 @@ bool Config::SaveIni()
+ 
+     LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
+ 
+-    if (ini.SaveFile(absoluteFileName.wstring().c_str()) < 0)
++    if (ini.SaveFile(absoluteFileName.c_str()) < 0)
+         return false;
+ 
+     savedDlssNr = DlssNrSnapshot();
+@@ -3366,7 +3366,7 @@ bool Config::SaveXeFG()
+     auto pathWStr = absoluteFileName.wstring();
+     LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
+ 
+-    return ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
++    return ini.SaveFile(absoluteFileName.c_str()) >= 0;
+ }
+ 
+ std::optional<std::string> Config::GetRawValue(const char* section, const char* key)
+@@ -3398,7 +3398,7 @@ bool Config::SaveRawValues()
+ 
+     LOG_INFO("Trying to save ini to: {0}", wstring_to_string(absoluteFileName.wstring()));
+ 
+-    return ini.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
++    return ini.SaveFile(absoluteFileName.c_str()) >= 0;
+ }
+ 
+ void Config::CheckUpscalerFiles()
+diff --git a/OptiScaler/NVNGX_Parameter.cpp b/OptiScaler/NVNGX_Parameter.cpp
+index 2580d5bf709d569c98a3d132b0255aa33ec52482..dc190b1388accb02440534694c3afe7a687a0a0b 100644
+--- a/OptiScaler/NVNGX_Parameter.cpp
++++ b/OptiScaler/NVNGX_Parameter.cpp
+@@ -726,9 +726,9 @@ void InitNGXParameters(NVSDK_NGX_Parameter* InParams, API api)
+     InParams->Set(NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, 1);
+     InParams->Set(NVSDK_NGX_Parameter_OptLevel, 0);
+     InParams->Set(NVSDK_NGX_Parameter_IsDevSnippetBranch, 0);
+-    InParams->Set(NVSDK_NGX_Parameter_DLSSOptimalSettingsCallback, NVSDK_NGX_DLSS_GetOptimalSettingsCallback);
+-    InParams->Set("DLSSDOptimalSettingsCallback", NVSDK_NGX_DLSSD_GetOptimalSettingsCallback);
+-    InParams->Set(NVSDK_NGX_Parameter_DLSSGetStatsCallback, NVSDK_NGX_DLSS_GetStatsCallback);
++    InParams->Set(NVSDK_NGX_Parameter_DLSSOptimalSettingsCallback, (void*) NVSDK_NGX_DLSS_GetOptimalSettingsCallback);
++    InParams->Set("DLSSDOptimalSettingsCallback", (void*) NVSDK_NGX_DLSSD_GetOptimalSettingsCallback);
++    InParams->Set(NVSDK_NGX_Parameter_DLSSGetStatsCallback, (void*) NVSDK_NGX_DLSS_GetStatsCallback);
+     InParams->Set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
+     InParams->Set(NVSDK_NGX_Parameter_MV_Scale_X, 1.0f);
+     InParams->Set(NVSDK_NGX_Parameter_MV_Scale_Y, 1.0f);
+@@ -742,7 +742,7 @@ void InitNGXParameters(NVSDK_NGX_Parameter* InParams, API api)
+     InParams->Set(NVSDK_NGX_EParameter_OptLevel, 0);
+     InParams->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 0);
+     InParams->Set(NVSDK_NGX_EParameter_IsDevSnippetBranch, 0);
+-    InParams->Set(NVSDK_NGX_EParameter_DLSSOptimalSettingsCallback, NVSDK_NGX_DLSS_GetOptimalSettingsCallback);
++    InParams->Set(NVSDK_NGX_EParameter_DLSSOptimalSettingsCallback, (void*) NVSDK_NGX_DLSS_GetOptimalSettingsCallback);
+     InParams->Set(NVSDK_NGX_EParameter_Sharpness, 0.0f);
+     InParams->Set(NVSDK_NGX_EParameter_MV_Scale_X, 1.0f);
+     InParams->Set(NVSDK_NGX_EParameter_MV_Scale_Y, 1.0f);
+diff --git a/OptiScaler/SysUtils.h b/OptiScaler/SysUtils.h
+index 1beb28e17b16b9cfeb1bd83f79e1e0d3521de3ef..bf3d7e86cf4ef6681d57d9efd579d004a65b3007 100644
+--- a/OptiScaler/SysUtils.h
++++ b/OptiScaler/SysUtils.h
+@@ -24,8 +24,10 @@
+ #include <nvsdk_ngx_defs.h>
+ 
+ #define SPDLOG_USE_STD_FORMAT
++#ifndef F5_LINUX // both are Windows-only in spdlog
+ #define SPDLOG_WCHAR_FILENAMES
+ #define SPDLOG_WCHAR_TO_UTF8_SUPPORT
++#endif
+ #include "spdlog/spdlog.h"
+ 
+ #define VK_USE_PLATFORM_WIN32_KHR
+diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
+index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888f726f82d 100644
+--- a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
++++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
+@@ -59,6 +59,9 @@
+ #include <mutex>
+ #include <string>
+ #include "../shaders/dlssnr/DlssNr_ColourEncoding.h"
++#ifdef F5_LINUX
++#include "f5_model.h"
++#endif
+ #include "../shaders/dlssnr/DlssNr_ProxyCurve.h"
+ #include "DlssNr_ColourEncodingStatus.h"
+ 
+@@ -611,6 +614,19 @@ bool LoadForwarder()
+     if (g_vk.forwarder != nullptr)
+         return g_vk.init != nullptr && g_vk.create != nullptr && g_vk.evaluate != nullptr;
+ 
++#ifdef F5_LINUX
++    // The neural provider is linked in (linux/model_linux.cpp) and has the forwarder's own Vulkan surface.
++    g_vk.forwarder = (HMODULE) 1;
++    g_vk.probe = dlssnr_vk_probe;
++    g_vk.init = dlssnr_vk_init;
++    g_vk.create = dlssnr_vk_create;
++    g_vk.evaluate = dlssnr_vk_evaluate_v2;
++    g_vk.release = dlssnr_vk_release;
++    g_vk.shutdown = dlssnr_vk_shutdown;
++    g_vk.forget = dlssnr_vk_forget;
++    return true;
++#endif
++
+     auto path = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx.dll_dlssnr.dll");
+ 
+     if (!path.has_value())
+@@ -723,6 +739,12 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
+ 
+ std::optional<std::filesystem::path> FindSnippet()
+ {
++#ifdef F5_LINUX
++    // The local tensors, prepared for the provider (never downloaded or shipped)
++    std::error_code ec;
++    const auto local = F5Host::ModelRoot() / "data";
++    return std::filesystem::exists(local, ec) ? std::optional(local) : std::nullopt;
++#endif
+     auto snippet = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx_dlssnr.dll");
+ 
+     if (!snippet.has_value())
+@@ -811,10 +833,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
+ // model stays (g_vk.feature is released only with the device or on Retry/off), but NR runs on the bridge's D3D12
+ // device, and the menu has to show that route's controls. That is told by the seam going quiet WHILE a bridge is up; a
+ // native Vulkan game that stops calling DLSS for a while (a menu, a loading screen) has no bridge and stays native.
++#ifdef F5_LINUX
++// Finished Picture without a D3D12 device: the host hands the composed scene to EvaluateFinishedVk at the present.
++static thread_local bool t_finishedCall = false;
++static std::atomic<long long> g_finishedStamp { 0 };
++bool FinishedRanVk()
++{
++    const long long at = g_finishedStamp.load(std::memory_order_relaxed);
++    return at != 0 && SteadyMs() - at < 2000;
++}
++#endif
+ bool IsRunningVk()
+ {
+     if (g_vk.feature == nullptr || g_vk.failed)
+         return false;
++#ifdef F5_LINUX
++    if (Config::Instance()->DlssNrFinishedPicture.value_or_default() && Config::Instance()->DlssNrEnabled.value_or_default())
++        return FinishedRanVk();
++#endif
+ 
+     // With Finished Picture on and NR enabled, NR on a Vulkan game is the D3D12 engine on the private device
+     // (native/NativeDriverVk.cpp); a Vulkan model that is still alive (released after the off delay) is not what runs,
+@@ -1054,7 +1090,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     applied = false;
+     auto& cfg = *Config::Instance();
+ 
+-    if (cfg.DlssNrDeferredDlss.value_or_default() && !rayReconstruction)
++#ifdef F5_LINUX
++    const bool finishedCall = t_finishedCall;
++#else
++    constexpr bool finishedCall = false;
++#endif
++    if (cfg.DlssNrDeferredDlss.value_or_default() && !rayReconstruction && !finishedCall)
+     {
+         static bool warnedDeferred = false;
+         if (!warnedDeferred)
+@@ -1082,7 +1123,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+         return;
+     }
+ 
+-    if (cfg.DlssNrFinishedPicture.value_or_default())
++    if (cfg.DlssNrFinishedPicture.value_or_default() && !finishedCall)
+     {
+         // The native Vulkan model, and Superior Vulkan, may have been built before Finished Picture was switched on:
+         // they are not used any more, so they go after the usual off delay (not NoteOnVk: this is the "not running"
+@@ -1452,7 +1493,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+         if (!snippet.has_value())
+         {
++#ifdef F5_LINUX
++            Fail("the local neural model (neural/data) was not found in the F5 folder");
++#else
+             Fail("nvngx_dlssnr.dll was not found beside OptiScaler or the game");
++#endif
+             return;
+         }
+ 
+@@ -3308,6 +3353,19 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
+     EvaluateAtSeamVk(cmd, params, instance, pd, device, false, rayReconstruction, applied);
+ }
+ 
++#ifdef F5_LINUX
++bool EvaluateFinishedVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, VkInstance instance, VkPhysicalDevice pd,
++                        VkDevice device, bool rayReconstruction)
++{
++    bool applied = false;
++    struct Mark { Mark() { t_finishedCall = true; } ~Mark() { t_finishedCall = false; } } mark;
++    EvaluateAtSeamVk(cmd, params, instance, pd, device, false, rayReconstruction, applied);
++    if (applied)
++        g_finishedStamp.store(SteadyMs(), std::memory_order_relaxed);
++    return applied;
++}
++#endif
++
+ // Everything NR itself made on a live device: the model's features, its images, passes and rings. Not NGX on the device,
+ // the parameter block, the forwarder or the device handle, and nothing the present path owns (Optical F5Low's frame
+ // source, the Vulkan-on-D3D12 bridge): those are not in g_vk. The device must be idle. Shared by the full shutdown and by
+diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.h b/OptiScaler/dlssnr/DlssNrFeature_Vk.h
+index dffd4d0bb022d87cf3a2f0033b71a1aeba7813df..da7c836d1b98f4dfdffbcf7a2569bc9c1fbdb9e3 100644
+--- a/OptiScaler/dlssnr/DlssNrFeature_Vk.h
++++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.h
+@@ -55,6 +55,13 @@ NVSDK_NGX_Resource_VK* EvaluateBeforeUpscaleVk(VkCommandBuffer cmdBuffer, NVSDK_
+                                              bool& handled, bool rayReconstruction = false);
+ 
+ // Whether the native Vulkan path is up, and why not if it is not.
++#ifdef F5_LINUX
++// Finished Picture at the host's present: params name the composed scene (Output, GENERAL) and the depth and motion the
++// game gave its upscaler for that frame. True when it changed the picture. FinishedRanVk: it ran in the last two seconds.
++bool EvaluateFinishedVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, VkInstance instance, VkPhysicalDevice pd,
++                        VkDevice device, bool rayReconstruction);
++bool FinishedRanVk();
++#endif
+ bool IsRunningVk();
+ 
+ struct SceneCutInfo; // DlssNrFeature_Dx12.h
+diff --git a/OptiScaler/dlssnr/DlssNr_Engine.h b/OptiScaler/dlssnr/DlssNr_Engine.h
+index 6cd43d248c720109ea2c0d63549d057de3236f2b..56eb05f2b9d3ca80acd73f7f3196f579b198af35 100644
+--- a/OptiScaler/dlssnr/DlssNr_Engine.h
++++ b/OptiScaler/dlssnr/DlssNr_Engine.h
+@@ -206,7 +206,7 @@ inline void Verify(State* s, Job job)
+     {
+         // By full path, from the set's own folder: a plugin is code that runs in the game, so it is never found by
+         // searching
+-        dll = LoadLibraryExW(job.dllPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
++        dll = LoadLibraryExW(job.dllPath.wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+         if (dll != nullptr)
+         {
+             auto P = [&](const char* name) { return (void*) GetProcAddress(dll, name); };
+diff --git a/OptiScaler/dlssnr/DlssNr_Menu.cpp b/OptiScaler/dlssnr/DlssNr_Menu.cpp
+index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..0e7fd429024d0bcd72d40d81fa3da8f5d371f9a6 100644
+--- a/OptiScaler/dlssnr/DlssNr_Menu.cpp
++++ b/OptiScaler/dlssnr/DlssNr_Menu.cpp
+@@ -2251,6 +2251,12 @@ static const char* const kPlacementHelp =
+     "Where NR runs.\n"
+     "After Super Resolution (default): on the upscaled picture.\n"
+     "Before Super Resolution: on the smaller picture; cheaper.\n"
++#ifdef F5_LINUX
++    "Finished Picture: after the game's effects and tone mapping, before its interface and before frame generation, "
++    "which can stay on. It costs as much as After Super Resolution at the screen's size. Needs the game's DLSS and an "
++    "SDR or HDR10 screen.\n"
++    "With Ray Reconstruction, Finished Picture works too.";
++#else
+     "Finished Picture: after the game's effects; may help green noise, but also changes HUD and menus "
+     "(DirectX 12, DirectX 11 without OptiScaler's frame generation, and native Vulkan; not on dxvk). "
+     "On DirectX 12, with native Streamline 2 frame generation and a "
+@@ -2260,6 +2266,7 @@ static const char* const kPlacementHelp =
+     "through dxvk, the Vulkan frame generation bridge, or a screen in HLG, Display P3 or "
+     "A2R10G10B10.\n"
+     "With Ray Reconstruction, NR always runs after.";
++#endif
+ 
+ static const char* const kModelResolutionHelp =
+     "Size NR works at, relative to its input. Lower: faster, less fine detail. Above 100%: costs more. "
+@@ -4541,7 +4548,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+         // placement -- progressive disclosure, same as every other mode-gated control in this file.
+         if (finishedPicture)
+         {
++#ifdef F5_LINUX
++            beforeSr = false; // its changes go through a second DLSS on D3D12
++            ImGui::TextDisabled("Run the model before Super Resolution: needs D3D12, not available here.");
++            if (false)
++#else
+             if (Ui::Checkbox("Run the model before Super Resolution", &beforeSr))
++#endif
+             {
+                 config->DlssNrRunBeforeSr = beforeSr;
+                 config->DlssNrDeferredDlss = false;
+diff --git a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
+index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997251a5a0b 100644
+--- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
++++ b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
+@@ -27,6 +27,9 @@
+ // Gmx_DriverFramePacingMaxGenFrames (default 1). It holds one flip at a time, so the presenter sends each present
+ // after the previous frame's flip: the first at its time, the others half a frame step early.
+ // Without the driver's pacing only the game's frames are shown.
++#ifdef F5_LINUX
++#define override
++#endif
+ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain final : public IDXGISwapChain4
+ {
+   public:
+@@ -297,3 +300,6 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
+     INT64 _averageFrameQpc = 0;    // Smoothed time between game presents
+     bool _discontinuity = true;    // The previous game present had no generated frames
+ };
++#ifdef F5_LINUX
++#undef override
++#endif
+diff --git a/OptiScaler/menu/menu_common.cpp b/OptiScaler/menu/menu_common.cpp
+index 8023616eb4c4bf7f6afabfb13943a3be1b834750..8e71779cf1d84f7b985a804f5c62767163aae1d5 100644
+--- a/OptiScaler/menu/menu_common.cpp
++++ b/OptiScaler/menu/menu_common.cpp
+@@ -454,9 +454,9 @@ struct FsExistsCache
+     bool Get(const std::filesystem::path& path)
+     {
+         auto now = std::chrono::steady_clock::now();
+-        if (path != lastPath || now >= nextRefresh)
++        if (path.wstring() != lastPath || now >= nextRefresh)
+         {
+-            lastPath = path;
++            lastPath = path.wstring();
+             cached = std::filesystem::exists(path);
+             nextRefresh = now + interval;
+         }
+@@ -9637,7 +9637,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+             const auto folder = ThemesFolder();
+             std::error_code error;
+             std::filesystem::create_directories(folder, error);
+-            ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
++            ShellExecuteW(nullptr, L"open", folder.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+         }
+ 
+         if (const std::string& problem = CompactView::ThemeProblem(); !problem.empty())
+diff --git a/OptiScaler/menu/overlay_telemetry.cpp b/OptiScaler/menu/overlay_telemetry.cpp
+index bfc8fcc298eef4ae1ed926f086cd350fbfb54833..666a0a645e248673a45e519e73a5f3b5621c0ee8 100644
+--- a/OptiScaler/menu/overlay_telemetry.cpp
++++ b/OptiScaler/menu/overlay_telemetry.cpp
+@@ -794,6 +794,9 @@ inline void QueryCoreTemp(CpuMetrics& cpu, bool wantClock = false)
+ // that gives temperatures. k10temp and zenpower (AMD CPUs), coretemp (Intel CPUs), amdgpu.
+ namespace Hwmon
+ {
++#ifdef F5_LINUX
++inline std::wstring DosPath(const std::string& unixPath) { return string_to_wstring(unixPath); }
++#else
+ using PFN_wine_get_dos_file_name = LPWSTR(CDECL*)(LPCSTR);
+ 
+ // A host path as a Windows one, empty outside Wine
+@@ -822,6 +825,8 @@ inline std::wstring DosPath(const std::string& unixPath)
+     return path;
+ }
+ 
++#endif
++
+ // A sysfs file's first line, sysfs files say they're 4096 bytes long so it reads what there is
+ inline std::optional<std::string> ReadLine(const std::wstring& path)
+ {
+@@ -1562,7 +1567,11 @@ inline void Poll()
+ inline DWORD WINAPI ThreadMain(LPVOID module)
+ {
+     Poll();
++#ifdef F5_LINUX
++    return 0;
++#else
+     FreeLibraryAndExitThread(static_cast<HMODULE>(module), 0);
++#endif
+ }
+ 
+ // Under ctx.mutex
+@@ -1570,6 +1579,9 @@ inline void EnsureRunning(Context& ctx, bool firstRequest)
+ {
+     if (!ctx.running)
+     {
++#ifdef F5_LINUX
++        std::thread(ThreadMain, nullptr).detach();
++#else
+         HMODULE self = nullptr;
+         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&ThreadMain), &self))
+             return;
+@@ -1582,6 +1594,7 @@ inline void EnsureRunning(Context& ctx, bool firstRequest)
+         }
+ 
+         CloseHandle(thread);
++#endif
+         ctx.running = true;
+         ctx.wakeNow = true;
+     }
+diff --git a/OptiScaler/misc/CustomProviders.h b/OptiScaler/misc/CustomProviders.h
+index 7495b7f64b1f4248f56a69e75e72644a4d84a400..d03e0a64b76ad69f34e4d63f4980407f3c2550a7 100644
+--- a/OptiScaler/misc/CustomProviders.h
++++ b/OptiScaler/misc/CustomProviders.h
+@@ -236,7 +236,7 @@ inline HMODULE LoadDll(const std::string& name, Kind kind, const std::filesystem
+         }
+     }
+ 
+-    auto dll = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0, searchPath.c_str());
++    auto dll = NtdllProxy::LoadLibraryExW_Ldr(path.wstring().c_str(), NULL, 0, searchPath.c_str());
+     if (dll == nullptr)
+     {
+         // ERROR_DLL_INIT_FAILED: the dll refused to load, e.g. it needs a module this process does not have
+@@ -296,7 +296,7 @@ inline bool HasExport(const std::string& name, Kind kind, const char* exportName
+ 
+     if (inserted)
+     {
+-        auto image = KernelBaseProxy::LoadLibraryExW_()(path.c_str(), NULL,
++        auto image = KernelBaseProxy::LoadLibraryExW_()(path.wstring().c_str(), NULL,
+                                                         LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
+         it->second = ManualGetProcAddress(image, exportName) != nullptr;
+ 
+diff --git a/OptiScaler/misc/FrameLimit.cpp b/OptiScaler/misc/FrameLimit.cpp
+index 501f2905babbf1a99b3b292b3efe0720f3c52bf3..8992e6b9a73ef509fadb2bd17231b6ebf1919fb6 100644
+--- a/OptiScaler/misc/FrameLimit.cpp
++++ b/OptiScaler/misc/FrameLimit.cpp
+@@ -101,7 +101,7 @@ void FrameLimit::sleep(uint32_t shownPerRendered)
+ {
+     if (auto fpsCap = CapFps(); fpsCap > 0.0f)
+     {
+-        uint64_t min_interval_us = std::clamp((uint64_t) (1'000'000 / fpsCap), 0ULL, 100'000'000ULL);
++        uint64_t min_interval_us = std::clamp((uint64_t) (1'000'000 / fpsCap), uint64_t(0), uint64_t(100'000'000));
+ 
+         if (shownPerRendered > 1)
+             min_interval_us *= shownPerRendered;
+diff --git a/OptiScaler/misc/PathUnder.h b/OptiScaler/misc/PathUnder.h
+index 25a03bacd9513494b77f5eeb6a261011bafc1171..9e70e04657b63256348936a76e60dec1fcfb3061 100644
+--- a/OptiScaler/misc/PathUnder.h
++++ b/OptiScaler/misc/PathUnder.h
+@@ -20,6 +20,7 @@ inline bool SameComponent(const std::filesystem::path& a, const std::filesystem:
+ // A path without its \\?\ (long path) prefix: \\?\C:\x is C:\x, \\?\UNC\server\share is \\server\share
+ inline std::filesystem::path WithoutLongPrefix(const std::filesystem::path& path)
+ {
++#ifndef F5_LINUX
+     const auto& s = path.native();
+ 
+     if (s.size() >= 8 && CompareStringOrdinal(s.c_str(), 8, L"\\\\?\\UNC\\", 8, TRUE) == CSTR_EQUAL)
+@@ -27,6 +28,7 @@ inline std::filesystem::path WithoutLongPrefix(const std::filesystem::path& path
+ 
+     if (s.starts_with(L"\\\\?\\"))
+         return std::filesystem::path(s.substr(4));
++#endif
+ 
+     return path;
+ }
+diff --git a/OptiScaler/proxies/NVNGX_Proxy.h b/OptiScaler/proxies/NVNGX_Proxy.h
+index 82182c3ddbf95d3c36e9c4bc29674800eb3eacb1..7bc46786b7fec8e410bc235f2d8f3fdf0d3a5666 100644
+--- a/OptiScaler/proxies/NVNGX_Proxy.h
++++ b/OptiScaler/proxies/NVNGX_Proxy.h
+@@ -758,6 +758,9 @@ class NVNGXProxy
+   public:
+     static void InitNVNGX(HMODULE nvngxModule = nullptr)
+     {
++#ifdef F5_LINUX
++        return; // no NVIDIA core for Windows here: every user of the proxy then takes its own "not available" way
++#endif
+         // if dll already loaded
+         if (_module.dll != nullptr)
+             return;
+@@ -797,7 +800,7 @@ class NVNGXProxy
+             auto regNGXCorePath = Util::NvngxPath();
+             if (regNGXCorePath.has_value())
+             {
+-                overridePath = regNGXCorePath.value();
++                overridePath = regNGXCorePath.value().wstring();
+ 
+                 for (size_t i = 0; i < dllNames.size(); i++)
+                 {
+diff --git a/OptiScaler/proxies/Ntdll_Proxy.h b/OptiScaler/proxies/Ntdll_Proxy.h
+index 6b31984185ab76b16e0f610aa3d312ee3a64daed..51775ca01e6d4a89abc5505ec65bd46216840e82 100644
+--- a/OptiScaler/proxies/Ntdll_Proxy.h
++++ b/OptiScaler/proxies/Ntdll_Proxy.h
+@@ -41,7 +41,7 @@ class NtdllProxy
+                 return std::filesystem::path(buffer);
+             }();
+ 
+-            std::filesystem::path sysPath = sysDir / lpLibFileName;
++            const std::wstring sysPath = (sysDir / lpLibFileName).wstring();
+ 
+             UNICODE_STRING uName;
+             o_RtlInitUnicodeString(&uName, sysPath.c_str());
+diff --git a/OptiScaler/proxies/Streamline_Proxy.h b/OptiScaler/proxies/Streamline_Proxy.h
+index ee6dceae778fa96b56c0e86760bb6a34bc3e5795..d55224c7f8e47e2e2510bb599832b09bac7320b4 100644
+--- a/OptiScaler/proxies/Streamline_Proxy.h
++++ b/OptiScaler/proxies/Streamline_Proxy.h
+@@ -90,8 +90,8 @@ class StreamlineProxy
+         localSlPath = localSlPath / L"streamline"; // Hardcoded streamline folder
+ 
+         std::filesystem::path slInterposerPath = localSlPath / L"sl.interposer.dll";
+-        LOG_INFO(L"Trying to load sl.interposer.dll from dll path: {}", slInterposerPath.wstring());
+-        _dll = NtdllProxy::LoadLibraryExW_Ldr(slInterposerPath.c_str(), NULL, NULL);
++        LOG_INFO("Trying to load sl.interposer.dll from dll path: {}", wstring_to_string(slInterposerPath.wstring()));
++        _dll = NtdllProxy::LoadLibraryExW_Ldr(slInterposerPath.wstring().c_str(), NULL, NULL);
+ 
+         State::EnableChecks(owner);
+ 
+@@ -99,9 +99,9 @@ class StreamlineProxy
+         {
+             State::Instance().optiSlInterposer = _dll;
+             auto slCommonPath = localSlPath / L"sl.common.dll";
+-            State::Instance().optiSlCommon = NtdllProxy::LoadLibraryExW_Ldr(slCommonPath.c_str(), NULL, NULL);
++            State::Instance().optiSlCommon = NtdllProxy::LoadLibraryExW_Ldr(slCommonPath.wstring().c_str(), NULL, NULL);
+             auto dlssgPath = localSlPath / L"nvngx_dlssg.dll"; // TODO: maybe some search?
+-            State::Instance().optiDLSSG = NtdllProxy::LoadLibraryExW_Ldr(dlssgPath.c_str(), NULL, NULL);
++            State::Instance().optiDLSSG = NtdllProxy::LoadLibraryExW_Ldr(dlssgPath.wstring().c_str(), NULL, NULL);
+ 
+             return HookStreamline(_dll);
+         }
+@@ -180,7 +180,7 @@ class StreamlineProxy
+ 
+         std::filesystem::path localSlPath(Config::Instance()->MainDllPath.value());
+         localSlPath = localSlPath / L"streamline" / L"sl.dlss_g.dll";
+-        auto dlssg = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.c_str(), NULL, NULL);
++        auto dlssg = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.wstring().c_str(), NULL, NULL);
+ 
+         // if already hooked
+         if (_slDLSSGSetOptions != nullptr)
+@@ -214,7 +214,7 @@ class StreamlineProxy
+ 
+         std::filesystem::path localSlPath(Config::Instance()->MainDllPath.value());
+         localSlPath = localSlPath / L"streamline" / L"sl.reflex.dll";
+-        auto reflex = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.c_str(), NULL, NULL);
++        auto reflex = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.wstring().c_str(), NULL, NULL);
+ 
+         // if already hooked
+         if (_slReflexGetState != nullptr)
+@@ -253,7 +253,7 @@ class StreamlineProxy
+ 
+         std::filesystem::path localSlPath(Config::Instance()->MainDllPath.value());
+         localSlPath = localSlPath / L"streamline" / L"sl.pcl.dll";
+-        auto pcl = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.c_str(), NULL, NULL);
++        auto pcl = NtdllProxy::LoadLibraryExW_Ldr(localSlPath.wstring().c_str(), NULL, NULL);
+ 
+         // if already hooked
+         if (_slPCLSetMarker != nullptr)
+diff --git a/external/streamline/sl_pcl.h b/external/streamline/sl_pcl.h
+index dec5855cc224d6286c6957977325eead4c7fefff..f13372178869f7753ea42a5b95f2b9c1e4b14d62 100644
+--- a/external/streamline/sl_pcl.h
++++ b/external/streamline/sl_pcl.h
+@@ -88,7 +88,7 @@ enum class PCLMarker: uint32_t
+ 
+ // c++23 has to_underlying implementation
+ #if __cplusplus == 202302L
+-using to_underlying = std::to_underlying;
++using std::to_underlying;
+ #else
+ // Return `enum class` member as value of underlying type (i.e. an int).  Basically same as:
+ // static_cast<std::underlying_type_t<decltype(value)>>(value);

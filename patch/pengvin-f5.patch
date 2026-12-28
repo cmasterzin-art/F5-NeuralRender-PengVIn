@@ -1,0 +1,1027 @@
+diff --git a/apps/pengvin/src/gui/mod.rs b/apps/pengvin/src/gui/mod.rs
+index 4207f8c39a966dbccef5d52de1c14512b77079d6..1fdc6271a10931cd5fb89e373b1895b043077f95 100644
+--- a/apps/pengvin/src/gui/mod.rs
++++ b/apps/pengvin/src/gui/mod.rs
+@@ -844,7 +844,7 @@ impl App {
+             self.app().set_steps_installed(0);
+             return self.app().set_steps(view::model(Vec::new()));
+         };
+-        let neural = neural::candidate(loaded, state.gpus.get(state.gpu));
++        let neural = !loaded.neural_f5 && neural::candidate(loaded, state.gpus.get(state.gpu));
+         let mut steps = Vec::new();
+         for status in loaded.components.iter().filter(|status| status.step != Step::Dlssnr || status.removable || neural) {
+             let mut step = view::step(status);
+diff --git a/apps/pengvin/src/gui/neural.rs b/apps/pengvin/src/gui/neural.rs
+index 6b014e4d9594cb06c66c2686f351f5c60be72d3d..5d9c51154726c2f94b09e46907cabbe4f875c8fb 100644
+--- a/apps/pengvin/src/gui/neural.rs
++++ b/apps/pengvin/src/gui/neural.rs
+@@ -16,12 +16,16 @@ use crate::run::{driver, spec};
+ 
+ pub(super) fn candidate(loaded: &Loaded, picked: Option<&Adapter>) -> bool {
+     picked.map_or(loaded.neural_candidate, |gpu| {
+-        MenuFacts::runs_neural(gpu.vendor, gpu.device)
++        loaded.neural_f5 && pengvin_gpu::vk::f5::card(gpu.vendor, gpu.device)
++            || MenuFacts::runs_neural(gpu.vendor, gpu.device)
+     })
+ }
+ 
+ fn installed(loaded: &Loaded, picked: Option<&Adapter>) -> bool {
+     picked.map_or(loaded.neural_installed, |gpu| {
++        if loaded.neural_f5 && pengvin_gpu::vk::f5::card(gpu.vendor, gpu.device) {
++            return true;
++        }
+         let rdna3 = MenuFacts::rdna3(gpu.vendor, gpu.device);
+         dlssnr::installed(&loaded.resolved.settings.paths.dlssnr(), rdna3)
+     })
+@@ -45,7 +49,7 @@ impl Request {
+                 vendor: gpu.vendor,
+                 device: gpu.device,
+             };
+-            (Some(card), driver::Driver::radv(settings))
++            (Some(card), if loaded.neural_f5 && pengvin_gpu::vk::f5::card(gpu.vendor, gpu.device) { loaded.driver.clone() } else { driver::Driver::radv(settings) })
+         } else {
+             (settings.driver.gpu, loaded.driver.clone())
+         };
+diff --git a/apps/pengvin/src/gui/view.rs b/apps/pengvin/src/gui/view.rs
+index ae4c7486eeef84470a544f03c82ae69d1c8728f5..bd7151a953135013ce4dcf4e193d8cfab9fdde7b 100644
+--- a/apps/pengvin/src/gui/view.rs
++++ b/apps/pengvin/src/gui/view.rs
+@@ -46,6 +46,8 @@ pub struct Loaded {
+     pub resettable: BTreeSet<String>,
+     pub plan: Result<Vec<Note>, Vec<Failure>>,
+     pub driver: Driver,
++    /// The local F5 adapter runs on the chosen card and driver.
++    pub neural_f5: bool,
+     pub neural_candidate: bool,
+     pub neural_installed: bool,
+     pub native_dlss: bool,
+@@ -104,7 +106,11 @@ impl Snapshot {
+             let resettable = resettable(&resolved, &values, &graphics);
+             let inherited_monitor = values.inherited.iter().find(|entry| entry.key == "display.monitor")
+                 .and_then(|entry| entry.value.as_ref()?.as_str()).map(str::to_owned);
+-            let mut entries = entries(&resolved, values.current, &connectors);
++            let f5 = driver.mesa(&resolved.settings) == Some(pengvin_core::mesa::Driver::Nvk)
++                && pengvin_gpu::vk::f5::installed()
++                && driver.selected_gpu(&resolved.settings, &gpus)
++                    .is_some_and(|gpu| gpu.device_id().is_some_and(|id| pengvin_gpu::vk::f5::card(gpu.vendor, id)));
++            let mut entries = entries(&resolved, values.current, &connectors, f5);
+             let files = driver.dlss_files(&resolved.settings, &gpus);
+             let regeneration = driver.supports_ray_regeneration(&resolved.settings, &gpus);
+             let reconstruction = (regeneration || driver.family == settings::Family::Nvidia)
+@@ -135,8 +141,9 @@ impl Snapshot {
+             let neural = driver.neural_gpu(&resolved.settings, &gpus);
+             let preview = preview::stage(&resolved.settings, &driver, &gpus, install::stable_release());
+             Loaded {
+-                neural_candidate: neural.is_some(),
+-                neural_installed: pengvin_gpu::vk::dlssnr::installed(&resolved.settings.paths.dlssnr(), neural.is_some_and(driver::rdna3)),
++                neural_f5: f5,
++                neural_candidate: f5 || neural.is_some(),
++                neural_installed: f5 || pengvin_gpu::vk::dlssnr::installed(&resolved.settings.paths.dlssnr(), neural.is_some_and(driver::rdna3)),
+                 native_dlss: files.native,
+                 now,
+                 preview,
+@@ -270,7 +277,7 @@ pub(super) fn neural_rendering_issue(supported: bool, installed: bool) -> Option
+     })
+ }
+ 
+-fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_linux::drm::ConnectorInfo]) -> Vec<Entry> {
++fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_linux::drm::ConnectorInfo], f5: bool) -> Vec<Entry> {
+     use crate::settings::{FrameGeneration, NeuralLayers, NeuralModel};
+     let display = &resolved.settings.display;
+     let fsr_path = resolved.settings.paths.fsr4();
+@@ -285,6 +292,7 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
+     entries.retain(|entry| match entry.key.as_str() {
+         key if layout::find(key).is_some_and(|(row, _)| row.ui == layout::Ui::Hidden) => false,
+         shared::NEURAL_RENDERING => true,
++        key if f5 && key.starts_with("display.neural_") => false,
+         shared::NEURAL_MODEL => display.neural_rendering && neural_model.is_some() && NeuralModel::ALL.iter().filter(|model| neural.as_ref().is_some_and(|install| model.installed(install.models))).count() > 1,
+         shared::NEURAL_LAYERS => adjustable && neural_model.is_some_and(NeuralModel::optimized),
+         shared::NEURAL_STYLE_GRADE => adjustable && display.neural_style != settings::NeuralStyle::Standard,
+@@ -348,6 +356,9 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
+                 }
+                 entry.shape = Shape::Choice { options, open: true };
+             }
++            shared::NEURAL_RENDERING if f5 => {
++                entry.help = en("Loads F5. Press Insert in the title for its menu.");
++            }
+             shared::NEURAL_RENDERING if neural.as_ref().is_some_and(|install| !install.adjustable) => {
+                 entry.help = en("Update DLSSNR-AMD in Graphics Components to unlock tuning.");
+             }
+diff --git a/apps/pengvin/src/pengvin_menu/gpu_caps.rs b/apps/pengvin/src/pengvin_menu/gpu_caps.rs
+index 9e2787ecf01120ed526ccad8532d47210d3f8299..f1bd208013cebaf6e84668e0955fe19f51986e0a 100644
+--- a/apps/pengvin/src/pengvin_menu/gpu_caps.rs
++++ b/apps/pengvin/src/pengvin_menu/gpu_caps.rs
+@@ -49,7 +49,8 @@ pub(super) fn neural_gpu() -> bool {
+     use pengvin_gpu::vk::{VkContext, host::driver_runs_neural_reconstruction};
+     VkContext::global().is_ok_and(|ctx| {
+         let card = &ctx.host().card;
+-        driver_runs_neural_reconstruction(ctx.driver_id) && MenuFacts::runs_neural(card.vendor, card.device)
++        ctx.extensions.f5
++            || driver_runs_neural_reconstruction(ctx.driver_id) && MenuFacts::runs_neural(card.vendor, card.device)
+     })
+ }
+ 
+@@ -58,9 +59,9 @@ pub(super) fn neural_issue() -> Option<super::shared::NeuralIssue> {
+     let ctx = VkContext::global().ok();
+     let installed = ctx.is_some_and(|ctx| {
+         let card = &ctx.host().card;
+-        dlssnr::configured_for(MenuFacts::rdna3(card.vendor, card.device))
++        pengvin_gpu::vk::f5::configured() || dlssnr::configured_for(MenuFacts::rdna3(card.vendor, card.device))
+     });
+-    let supported = neural_gpu() && (!installed || ctx.is_some_and(|ctx| ctx.extensions.dlssnr));
++    let supported = neural_gpu() && (!installed || ctx.is_some_and(|ctx| ctx.extensions.dlssnr || ctx.extensions.f5));
+     super::shared::neural_issue(supported, installed)
+ }
+ 
+diff --git a/apps/pengvin/src/settings.rs b/apps/pengvin/src/settings.rs
+index 4913a15b16d77f39ebb62a7645d4fa3813dc7d9d..eab1b9904edea4e67a7d5e9c23794a547e34f278 100644
+--- a/apps/pengvin/src/settings.rs
++++ b/apps/pengvin/src/settings.rs
+@@ -3123,6 +3123,10 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
+         s.display.neural_layers as i32,
+         s.display.neural_controls(),
+     );
++    pengvin_gpu::vk::f5::configure(
++        s.display.neural_rendering,
++        driver.mesa(&s) == Some(pengvin_core::mesa::Driver::Nvk),
++    );
+     pengvin_hle::settings::install(pengvin_hle::settings::Settings {
+         skip_bink: s.title.skip_bink,
+         add_ons: s.title.add_ons,
+diff --git a/crates/pengvin-gpu/src/external/dlss/ngx.rs b/crates/pengvin-gpu/src/external/dlss/ngx.rs
+index 2b0e6ffe8621e4058c1330af0518858993f528dd..b235627a1ec97645e77126f321ffb3e497589479 100644
+--- a/crates/pengvin-gpu/src/external/dlss/ngx.rs
++++ b/crates/pengvin-gpu/src/external/dlss/ngx.rs
+@@ -4,6 +4,7 @@ use super::{Active, Files, Frame, Image, Quality, RawFrame, RawImage, Upscale, g
+ use super::{FFX_DEPTH_INVERTED, FFX_HDR, FFX_JITTERED_MOTION, VK_D32_SFLOAT_S8_UINT};
+ use crate::d3d12x::{backend, sync};
+ use crate::vk::dlssg::{OwnImage, barrier, image_barrier};
++use crate::vk::f5;
+ use crate::vk::ffi::*;
+ use crate::vk::ngx::{Create, Device, Evaluate, Feature, NgxImageViewInfoVk, Reconstruction};
+ use crate::vk::{NativeImage, VkContext, VkError};
+@@ -111,7 +112,7 @@ impl Slot {
+             self.ctx,
+             size,
+             format,
+-            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
++            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+             VK_IMAGE_ASPECT_COLOR_BIT,
+             "DLSS aliased output",
+         )?);
+@@ -164,7 +165,8 @@ impl Slot {
+             sampled(ctx, &mut self.sampled[2], raw.motion, u.motion, motion)?,
+         ];
+         let mut output = view(raw.output, u.output);
+-        let scratch = if raw.color.image == raw.output.image {
++        // F5 also samples the output, which the title's own need not allow.
++        let scratch = if raw.color.image == raw.output.image || ctx.extensions.f5 && f5::enabled() {
+             let image = self.scratch(output.format, frame.output)?;
+             output.image = image.image;
+             output.image_view = image.view;
+@@ -249,13 +251,36 @@ impl Slot {
+             VK_IMAGE_LAYOUT_GENERAL,
+             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         );
++        let around = |before, colour: &NgxImageViewInfoVk| f5::Upscale {
++            before,
++            colour: f5_image(colour),
++            depth: f5_image(&inputs[1]),
++            motion: f5_image(&inputs[2]),
++            render: frame.render,
++            output: frame.output,
++            motion_scale: frame.motion_scale,
++            jitter: frame.jitter,
++            pre_exposure: frame.pre_exposure,
++            frame_ms: frame.frame_ms,
++            create_flags: desc.flags as u32,
++            reset,
++            reconstruction: reconstruction.is_some(),
++        };
++        let mut colour = inputs[0];
++        // SAFETY: the inputs were just made readable, and this recording retains them.
++        if let Some(edited) = unsafe { f5::upscale(ctx, cmd, &around(true, &inputs[0])) } {
++            colour.image = edited.image;
++            colour.image_view = edited.view;
++            colour.format = edited.format;
++            [colour.width, colour.height] = edited.size;
++        }
+         // SAFETY: RECORD serializes NGX access. Inputs are read-only and the distinct output stays in GENERAL.
+         let result = unsafe {
+             feature.evaluate(
+                 cmd,
+                 Evaluate {
+                     reconstruction,
+-                    images: [inputs[0], inputs[1], inputs[2], output],
++                    images: [colour, inputs[1], inputs[2], output],
+                     jitter: frame.jitter,
+                     motion_scale: frame.motion_scale,
+                     render: frame.render,
+@@ -265,6 +290,12 @@ impl Slot {
+                 },
+             )
+         };
++        if result.is_ok() && ctx.extensions.f5 {
++            barrier(ctx, cmd, &[]);
++            // SAFETY: as above; the output stays in GENERAL.
++            unsafe { f5::upscale(ctx, cmd, &around(false, &output)) };
++            barrier(ctx, cmd, &[]);
++        }
+         transition(
+             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+             VK_IMAGE_LAYOUT_GENERAL,
+@@ -288,6 +319,16 @@ impl Slot {
+     }
+ }
+ 
++fn f5_image(info: &NgxImageViewInfoVk) -> f5::Image {
++    f5::Image {
++        image: info.image,
++        view: info.image_view,
++        format: info.format,
++        aspect: info.subresource_range.aspectMask,
++        size: [info.width, info.height],
++    }
++}
++
+ fn view(raw: RawImage, image: Image) -> NgxImageViewInfoVk {
+     NgxImageViewInfoVk {
+         image_view: raw.view,
+diff --git a/crates/pengvin-hle/src/modules/fidelityfx.rs b/crates/pengvin-hle/src/modules/fidelityfx.rs
+index 2564a90a04db798e6c89754e79e03d4875aa8344..89dadcb0e8efdf7f7c419c5c646fed61631b3d86 100644
+--- a/crates/pengvin-hle/src/modules/fidelityfx.rs
++++ b/crates/pengvin-hle/src/modules/fidelityfx.rs
+@@ -1228,7 +1228,8 @@ fn prepare_generation(
+     depth: &pengvin_gpu::external::Image,
+     motion: &pengvin_gpu::external::Image,
+ ) {
+-    pengvin_gpu::vk::dlssg::prepare_motion(cmd, motion, title.render_size, title.motion_scale, flags, reset);
++    let told = pengvin_gpu::vk::dlssg::Told { jitter: title.jitter, frame_ms: f32::from_bits(title.settings[2]) };
++    pengvin_gpu::vk::dlssg::prepare_motion(cmd, depth, motion, title.render_size, title.motion_scale, flags, reset, told);
+     if !pengvin_gpu::vk::framegen::needs_inputs() {
+         return;
+     }
+diff --git a/crates/pengvin-vk/src/vk/context.rs b/crates/pengvin-vk/src/vk/context.rs
+index c971fe1b4bda76170f46536137b34c27ccba9dc6..d146eb2793999b31ca47758a5540c5671e3d904d 100644
+--- a/crates/pengvin-vk/src/vk/context.rs
++++ b/crates/pengvin-vk/src/vk/context.rs
+@@ -145,6 +145,8 @@ pub struct VkExtensions {
+     /// FP8 matrices the driver lowers to FP16: enough for frame generation, too slow for everything else.
+     pub fp8_emulated: bool,
+     pub dlssnr: bool,
++    /// F5 has what its neural provider needs.
++    pub f5: bool,
+     pub pipeline_binary: bool,
+     pub fsr_int8_matrix: bool,
+     pub dlss_dot2: bool,
+@@ -1804,6 +1806,9 @@ impl VkContext {
+             exts.xefg = Some([props.vendor_id, props.device_id]);
+         }
+ 
++        let f5 = super::f5::configured() && driver_id == VK_DRIVER_ID_MESA_NVK && super::f5::card(props.vendor_id, props.device_id)
++            && super::dlssg::EXTENSIONS.iter().all(|name| avail_dev_exts.contains_key(name.to_str().unwrap_or_default()));
++        exts.f5 = f5;
+         let base_device_count = enabled_dev_exts.len();
+         let ngx = ngx.filter(|sr| sr.driver_id() == driver_id)
+             .and_then(|sr| sr.device(instance, physical_device, (&device_name, &device_id.device_uuid), &avail_dev_exts, &enabled_dev_exts));
+@@ -1877,6 +1882,13 @@ impl VkContext {
+             enabled_dev_exts.extend(
+                 attempt.names.iter().filter(|&&name| !exts.image_numbers || name != IMAGE_NUMBERS).map(|name| name.as_ptr()),
+             );
++            if f5 {
++                for ext in super::dlssg::EXTENSIONS {
++                    if !enabled_dev_exts.iter().any(|ptr| unsafe { CStr::from_ptr(*ptr) } == ext) {
++                        enabled_dev_exts.push(ext.as_ptr());
++                    }
++                }
++            }
+             dev_info.enabledExtensionCount = enabled_dev_exts.len() as u32;
+             dev_info.ppEnabledExtensionNames = enabled_dev_exts.as_ptr();
+             let mut device = 0;
+@@ -3156,6 +3168,7 @@ impl Drop for VkContext {
+             if pengvin_probe::ON {
+                 super::probe::release(self.device);
+             }
++            super::f5::device_gone(self.device);
+             unsafe { (self.dev.destroy_device)(self.device, std::ptr::null()) };
+         }
+         if self.instance != 0 {
+diff --git a/crates/pengvin-vk/src/vk/context/neural.rs b/crates/pengvin-vk/src/vk/context/neural.rs
+index 0ba38f3c82dd495285441cd06285e983a5feb336..bb8713234a8a8bba10c178778fcc1cefb4ae1213 100644
+--- a/crates/pengvin-vk/src/vk/context/neural.rs
++++ b/crates/pengvin-vk/src/vk/context/neural.rs
+@@ -71,6 +71,11 @@ impl Selection {
+                 )
+             },
+         )?;
++        if driver.driver_id.as_raw() as u32 == VK_DRIVER_ID_MESA_NVK {
++            return Ok(super::super::f5::card(properties.properties.vendor_id, properties.properties.device_id)
++                && super::super::f5::installed()
++                && super::super::dlssg::EXTENSIONS.iter().all(|name| available.contains_key(name.to_str().unwrap_or_default())));
++        }
+         if !candidate(
+             &properties.properties,
+             driver.driver_id.as_raw() as u32,
+diff --git a/crates/pengvin-vk/src/vk/dlssg.rs b/crates/pengvin-vk/src/vk/dlssg.rs
+index a5775709f7b93f83993940c14324d900f10241eb..30572d9fb08b244333c173484c283bea42fff68c 100644
+--- a/crates/pengvin-vk/src/vk/dlssg.rs
++++ b/crates/pengvin-vk/src/vk/dlssg.rs
+@@ -1234,8 +1234,8 @@ pub fn prepare(
+ pub use rain::without_rain;
+ 
+ mod motion;
+-pub use motion::prepare_motion;
+-pub(super) use motion::{TitleMotion, take_motion};
++pub use motion::{Told, prepare_motion};
++pub(super) use motion::{Guides, TitleMotion, take_motion};
+ 
+ mod warp;
+ pub(super) use warp::warp_enabled;
+diff --git a/crates/pengvin-vk/src/vk/dlssg/motion.rs b/crates/pengvin-vk/src/vk/dlssg/motion.rs
+index f29afc68a0f3c23ba48b69a3c47cab1f2cd46642..44dc55ff9da6bdf56ee9e60969b912d02b66d4de 100644
+--- a/crates/pengvin-vk/src/vk/dlssg/motion.rs
++++ b/crates/pengvin-vk/src/vk/dlssg/motion.rs
+@@ -4,22 +4,49 @@ use super::*;
+ use crate::vk::dlssnr;
+ 
+ pub(super) static RECORDING: AtomicBool = AtomicBool::new(false);
+-pub(super) static MOTION: Mutex<Ring<OwnImage, Vectors>> = Mutex::new(Ring::new());
++pub(super) static MOTION: Mutex<Ring<Guides, Vectors>> = Mutex::new(Ring::new());
+ 
+ #[derive(Clone, Copy)]
+ pub(super) struct Vectors {
+     scale: [f32; 2],
+     reset: bool,
++    jitter: [f32; 2],
++    frame_ms: f32,
++    create_flags: u32,
+ }
+ 
++/// The motion vectors, and for F5 the depth they go with.
++pub(in crate::vk) struct Guides {
++    pub motion: OwnImage,
++    pub depth: Option<OwnImage>,
++}
++
++impl std::ops::Deref for Guides {
++    type Target = OwnImage;
++    fn deref(&self) -> &OwnImage {
++        &self.motion
++    }
++}
++
++/// What the title told its upscaler about the frame, for F5.
++pub struct Told {
++    pub jitter: [f32; 2],
++    pub frame_ms: f32,
++}
++
++#[derive(Clone)]
+ pub(in crate::vk) struct TitleMotion {
+     /// In GENERAL, as large as the title's rendering.
+-    pub image: Arc<OwnImage>,
++    pub image: Arc<Guides>,
+     /// Takes a vector to a fraction of the picture.
+     pub scale: [f32; 2],
+     /// The title started its own history over with this frame.
+     pub reset: bool,
+     pub ready: (VkSemaphore, u64),
++    pub jitter: [f32; 2],
++    pub frame_ms: f32,
++    /// NGX's feature flags for a tone-mapped picture with these guides.
++    pub create_flags: u32,
+ }
+ 
+ /// `TitleMotion::scale`, for vectors DLSSNR-AMD can follow: at the render resolution and without the jitter.
+@@ -33,11 +60,13 @@ fn scale(render: [u32; 2], held: [u32; 2], motion_scale: [f32; 2], flags: u32) -
+ /// Copies the motion vectors the title gave its upscaler, as `prepare` does for frame generation.
+ pub fn prepare_motion(
+     cmd: VkCommandBuffer,
++    depth: &crate::upscaler::Image,
+     motion: &crate::upscaler::Image,
+     render: [u32; 2],
+     motion_scale: [f32; 2],
+     flags: u32,
+     reset: bool,
++    told: Told,
+ ) {
+     if !dlssnr::takes_motion() {
+         let mut ring = lock(&MOTION);
+@@ -50,13 +79,26 @@ pub fn prepare_motion(
+     let Some(ctx) = crate::console_side::made_context() else {
+         return;
+     };
++    let f5 = crate::vk::f5::configured();
++    // F5 takes the jitter out of the vectors itself.
++    let unlike = if f5 { flags & !FFX_MOTION_VECTORS_JITTER_CANCELLATION } else { flags };
++    let deep = if f5 {
++        let held = (0..2).all(|i| depth.description[2 + i] >= render[i]);
++        let Some(deep) = input_format(&depth.description).filter(|_| held) else {
++            once!(warn, depth = ?depth.description, ?render, "F5: the title's depth is of a kind not used; no finished picture");
++            return;
++        };
++        Some(deep)
++    } else {
++        None
++    };
+     let held = [motion.description[2], motion.description[3]];
+     let (Some((format, VK_IMAGE_ASPECT_COLOR_BIT)), Some(scale)) = (
+         input_format(&motion.description),
+-        scale(render, held, motion_scale, flags),
++        scale(render, held, motion_scale, unlike),
+     ) else {
+         once!(warn, motion = ?motion.description, ?render, ?motion_scale, flags,
+-            "DLSSNR-AMD: the title's motion vectors are of a kind not used; motion is estimated");
++            "neural rendering: the title's motion vectors are of a kind not used");
+         return;
+     };
+     let turn = crate::console_side::turn(cmd);
+@@ -66,18 +108,38 @@ pub fn prepare_motion(
+     let mut ring = lock(&MOTION);
+     let image = ring.prepare(
+         crate::frame::current(),
+-        Vectors { scale, reset },
+-        |copy| copy.fits(render, format),
++        Vectors {
++            scale,
++            reset,
++            jitter: told.jitter,
++            frame_ms: told.frame_ms,
++            // Low-resolution vectors and automatic exposure, as the DLSS made for the title has them.
++            create_flags: 1 << 1 | 1 << 6
++                | if flags & FFX_MOTION_VECTORS_JITTER_CANCELLATION != 0 { 1 << 2 } else { 0 }
++                | if flags & FFX_DEPTH_INVERTED != 0 { 1 << 3 } else { 0 },
++        },
++        |copy| {
++            copy.motion.fits(render, format)
++                && match (&copy.depth, deep) {
++                    (Some(depth), Some((format, _))) => depth.fits(render, format),
++                    (None, None) => true,
++                    _ => false,
++                }
++        },
+         || {
+             let usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+-            OwnImage::new(
++            let depth = deep
++                .map(|(format, aspect)| OwnImage::new(ctx, render, format, usage, aspect, "neural depth"))
++                .transpose()?;
++            let motion = OwnImage::new(
+                 ctx,
+                 render,
+                 format,
+                 usage,
+                 VK_IMAGE_ASPECT_COLOR_BIT,
+-                "DLSSNR-AMD motion vectors",
+-            )
++                "neural motion vectors",
++            )?;
++            Ok(Guides { motion, depth })
+         },
+         drop,
+     );
+@@ -95,16 +157,14 @@ pub fn prepare_motion(
+     RECORDING.store(true, Ordering::Release);
+     drop(ring);
+     crate::console_side::hold(cmd, Arc::clone(&image));
+-    barrier(
+-        ctx,
+-        cmd,
+-        &[image_barrier(
+-            image.image,
+-            image.range(),
+-            VK_IMAGE_LAYOUT_UNDEFINED,
+-            VK_IMAGE_LAYOUT_GENERAL,
+-        )],
+-    );
++    let layouts: Vec<_> = std::iter::once(&image.motion)
++        .chain(&image.depth)
++        .map(|i| image_barrier(i.image, i.range(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL))
++        .collect();
++    barrier(ctx, cmd, &layouts);
++    if let (Some(kept), Some((_, aspect))) = (&image.depth, deep) {
++        copy(ctx, cmd, depth.image, kept.image, aspect, render);
++    }
+     copy(
+         ctx,
+         cmd,
+@@ -117,11 +177,14 @@ pub fn prepare_motion(
+ }
+ 
+ pub(in crate::vk) fn take_motion(title_frame: u64) -> Option<TitleMotion> {
+-    let (image, Vectors { scale, reset }, ready) = lock(&MOTION).take(title_frame)?;
++    let (image, Vectors { scale, reset, jitter, frame_ms, create_flags }, ready) = lock(&MOTION).take(title_frame)?;
+     Some(TitleMotion {
+         image,
+         scale,
+         reset,
+         ready,
++        jitter,
++        frame_ms,
++        create_flags,
+     })
+ }
+diff --git a/crates/pengvin-vk/src/vk/dlssnr.rs b/crates/pengvin-vk/src/vk/dlssnr.rs
+index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc2fca4cdb 100644
+--- a/crates/pengvin-vk/src/vk/dlssnr.rs
++++ b/crates/pengvin-vk/src/vk/dlssnr.rs
+@@ -16,7 +16,7 @@ use super::context::VkQueueHandle;
+ use super::dlssg::TitleMotion;
+ use super::ffi::*;
+ 
+-mod hdr;
++pub(super) mod hdr;
+ 
+ const LIBRARY: &str = "libpengvin-dlssnr.so";
+ /// RDNA 3 has its own shaders and weight layout. Older builds of PengVIn do not load this name.
+@@ -318,11 +318,14 @@ pub fn requested() -> bool {
+     ENABLED.load(Ordering::Acquire)
+ }
+ 
++/// A network runs on the composed scene: DLSSNR-AMD, or F5 with its "Finished Picture".
+ pub(super) fn enabled() -> bool {
++    if super::f5::configured() { return super::f5::finished(); }
+     INSTALLATION.get().is_some() && requested()
+ }
+ 
+ pub(super) fn takes_motion() -> bool {
++    if super::f5::configured() { return super::f5::finished(); }
+     enabled() && TAKES_MOTION.load(Ordering::Acquire)
+ }
+ 
+@@ -525,10 +528,23 @@ pub(super) struct Session {
+     extent: VkExtent2D,
+     format: VkFormat,
+     runtime: Option<Runtime>,
++    f5: Option<super::f5::Finished>,
+     failed: bool,
+ }
+ 
+ impl Session {
++    /// Nothing asks for it now; F5's switch can turn it on at any present.
++    pub(super) fn idle(&self) -> bool {
++        super::f5::configured() && !enabled()
++    }
++
++    pub(super) fn follow(&mut self, motion: Option<TitleMotion>) -> Option<TitleMotion> {
++        match &mut self.f5 {
++            Some(f5) => f5.follow(motion),
++            None => motion,
++        }
++    }
++
+     pub(super) fn for_surface(
+         ctx: &VkContext,
+         format: VkSurfaceFormatKHR,
+@@ -536,12 +552,13 @@ impl Session {
+         extent: VkExtent2D,
+     ) -> Option<Self> {
+         let supported = supports_surface(format, usage);
+-        if !ctx.extensions.dlssnr || !supported {
++        let able = if super::f5::configured() { ctx.extensions.f5 } else { ctx.extensions.dlssnr };
++        if !able || !supported {
+             if enabled() {
+                 tracing::warn!(
+-                    device = ctx.extensions.dlssnr,
++                    device = able,
+                     surface = supported,
+-                    "DLSSNR-AMD needs a supported device and a readable SDR or HDR10 surface"
++                    "neural rendering of the composed scene needs a supported device and a readable SDR or HDR10 surface"
+                 );
+             }
+             return None;
+@@ -550,6 +567,7 @@ impl Session {
+             extent,
+             format: format.format,
+             runtime: None,
++            f5: None,
+             failed: false,
+         })
+     }
+@@ -562,9 +580,19 @@ impl Session {
+         if self.failed {
+             return false;
+         }
+-        if self.runtime.is_some() {
++        if self.runtime.is_some() || self.f5.is_some() {
+             return true;
+         }
++        if super::f5::configured() {
++            match super::f5::Finished::new(ctx, self.extent, self.format) {
++                Ok(f5) => self.f5 = Some(f5),
++                Err(why) => {
++                    self.failed = true;
++                    tracing::warn!(%why, "F5: no finished picture");
++                }
++            }
++            return self.f5.is_some();
++        }
+         if let Some(worker) = &build.worker {
+             if !worker.is_finished() {
+                 return false;
+@@ -603,6 +631,10 @@ impl Session {
+         frame: u64,
+         motion: Option<&TitleMotion>,
+     ) {
++        if let Some(f5) = &mut self.f5 {
++            f5.record(cmd, image, frame, motion);
++            return;
++        }
+         if let Some(runtime) = &mut self.runtime
+             && let Err(why) = runtime.record(cmd, image, frame, motion)
+         {
+@@ -613,6 +645,9 @@ impl Session {
+     }
+ 
+     pub(super) fn pause(&mut self) {
++        if let Some(f5) = &mut self.f5 {
++            f5.pause();
++        }
+         if let Some(runtime) = &mut self.runtime {
+             runtime.pause();
+         }
+diff --git a/crates/pengvin-vk/src/vk/f5.rs b/crates/pengvin-vk/src/vk/f5.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e15f965a4c
+--- /dev/null
++++ b/crates/pengvin-vk/src/vk/f5.rs
+@@ -0,0 +1,323 @@
++//! JanBlade's F5, built for Linux as `runtime/libf5.so`. It owns its settings, menu, passes and resources; the host
++//! hands it the upscaler's images, where the NGX hooks do on Windows. The C side is `linux/f5_seam.h`.
++use std::ffi::{CString, c_char, c_void};
++use std::os::unix::ffi::OsStrExt;
++use std::path::PathBuf;
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use std::time::{Duration, Instant};
++
++use super::VkContext;
++use super::dlssg::{COLOUR, OwnImage, TitleMotion, barrier, blit, image_barrier};
++use super::dlssnr::hdr;
++use super::ffi::*;
++
++/// What the neural provider reads, in `runtime/neural`.
++const MODEL: [&str; 5] = ["data", "plan", "g.cubin", "g89.cubin", "frame.spv"];
++
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++pub struct Image {
++    pub image: VkImage,
++    pub view: VkImageView,
++    pub format: VkFormat,
++    pub aspect: u32,
++    pub size: [u32; 2],
++}
++
++#[repr(C)]
++struct Seam {
++    size: u32,
++    before: u32,
++    instance: VkInstance,
++    gpu: VkPhysicalDevice,
++    device: VkDevice,
++    cmd: VkCommandBuffer,
++    colour: Image,
++    depth: Image,
++    motion: Image,
++    render: [u32; 2],
++    output: [u32; 2],
++    motion_scale: [f32; 2],
++    jitter: [f32; 2],
++    pre_exposure: f32,
++    frame_ms: f32,
++    create_flags: u32,
++    reset: u32,
++    reconstruction: u32,
++    writes_without_format: u32,
++    gpu_name: [u8; 256],
++    vendor: u32,
++    device_id: u32,
++    vram: u64,
++}
++
++// `static_assert`ed to the same numbers in `linux/seam.cpp`.
++const _: () = {
++    use std::mem::offset_of;
++    assert!(size_of::<Image>() == 32 && size_of::<Seam>() == 464);
++    assert!(offset_of!(Seam, colour) == 40 && offset_of!(Seam, render) == 136);
++    assert!(offset_of!(Seam, create_flags) == 176 && offset_of!(Seam, vendor) == 448);
++};
++
++/// One upscale of the title.
++pub struct Upscale {
++    /// Ahead of the upscaler `colour` is its input, in SHADER_READ_ONLY_OPTIMAL; after it, its output, in GENERAL.
++    pub before: bool,
++    pub colour: Image,
++    pub depth: Image,
++    pub motion: Image,
++    pub render: [u32; 2],
++    pub output: [u32; 2],
++    pub motion_scale: [f32; 2],
++    pub jitter: [f32; 2],
++    pub pre_exposure: f32,
++    pub frame_ms: f32,
++    pub create_flags: u32,
++    pub reset: bool,
++    pub reconstruction: bool,
++}
++
++struct Library {
++    upscale: unsafe extern "C" fn(*const Seam, *mut Image) -> i32,
++    enabled: unsafe extern "C" fn() -> i32,
++    finished: unsafe extern "C" fn() -> i32,
++    gone: unsafe extern "C" fn(VkDevice),
++}
++
++static WANTED: AtomicBool = AtomicBool::new(false);
++static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
++
++fn root() -> Option<PathBuf> {
++    let path = std::env::current_exe().ok()?.parent()?.join("runtime");
++    (path.join("libf5.so").is_file() && MODEL.iter().all(|file| path.join("neural").join(file).is_file())).then_some(path)
++}
++
++/// The cards the neural provider has kernels for: GeForce RTX 40 (AD10x) and RTX 50 (GB20x), by PCI device number.
++pub fn card(vendor: u32, device: u32) -> bool {
++    vendor == 0x10de && matches!(device, 0x2680..=0x28ff | 0x2b80..=0x2dff | 0x2f00..=0x2f7f)
++}
++
++pub fn installed() -> bool {
++    root().is_some()
++}
++
++/// `enabled`: the launcher's switch, ahead of F5's own.
++pub fn configure(enabled: bool, nvk: bool) {
++    let installed = installed();
++    if enabled && nvk && !installed { tracing::warn!(files = ?MODEL, "F5 is off: runtime/libf5.so or a file of runtime/neural is missing"); }
++    WANTED.store(enabled && nvk && installed, Ordering::Release);
++}
++
++/// F5 takes the place of DLSSNR-AMD in this process.
++pub fn configured() -> bool {
++    WANTED.load(Ordering::Acquire)
++}
++
++fn library() -> Option<&'static Library> {
++    let open = || -> Result<Library, String> {
++        let root = root().ok_or("not installed")?;
++        let error = || {
++            // SAFETY: the message is read before another call on this thread replaces it.
++            let text = unsafe { libc::dlerror() };
++            if text.is_null() { "unknown error".into() } else { unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned() }
++        };
++        let name = |path: PathBuf| CString::new(path.as_os_str().as_bytes()).map_err(|why| why.to_string());
++        // SAFETY: the local library built with this host, kept for the process's life. The F5 mod finds it loaded.
++        let handle = unsafe { libc::dlopen(name(root.join("libf5.so"))?.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
++        if handle.is_null() { return Err(error()); }
++        let symbol = |name: &std::ffi::CStr| -> Result<*mut c_void, String> {
++            let at = unsafe { libc::dlsym(handle, name.as_ptr()) };
++            if at.is_null() { Err(error()) } else { Ok(at) }
++        };
++        // SAFETY: `linux/f5_seam.h` declares these signatures.
++        unsafe {
++            let model = std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char)>(symbol(c"pengvin_f5_model_root_v1")?);
++            model(name(root.join("neural"))?.as_ptr());
++            Ok(Library {
++                upscale: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const Seam, *mut Image) -> i32>(symbol(c"pengvin_f5_upscale_v1")?),
++                enabled: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(symbol(c"pengvin_f5_enabled_v1")?),
++                finished: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(symbol(c"pengvin_f5_finished_v1")?),
++                gone: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(VkDevice)>(symbol(c"pengvin_f5_device_gone_v1")?),
++            })
++        }
++    };
++    if !configured() { return None; }
++    LIBRARY.get_or_init(|| {
++        open().inspect(|_| tracing::info!("F5: loaded")).inspect_err(|why| tracing::warn!(%why, "F5 could not be loaded")).ok()
++    }).as_ref()
++}
++
++/// F5's own switch. When it is off it leaves every image alone, but still wants its calls to let the model go.
++pub fn enabled() -> bool {
++    // SAFETY: only reads F5's settings.
++    library().is_some_and(|f5| unsafe { (f5.enabled)() } != 0)
++}
++
++/// F5's "Finished Picture": its network runs on the composed scene at the present, not at the upscaler.
++/// The upscaler's first call loads the library.
++pub(super) fn finished() -> bool {
++    // SAFETY: only reads F5's settings.
++    configured() && LIBRARY.get().and_then(Option::as_ref).is_some_and(|f5| unsafe { (f5.finished)() } != 0)
++}
++
++/// Records F5 for one upscale. The picture for the upscaler, in SHADER_READ_ONLY_OPTIMAL, if it runs ahead of it.
++///
++/// # Safety
++/// `cmd` is recording outside a render pass, and the images live until its submission completes.
++pub unsafe fn upscale(ctx: &VkContext, cmd: VkCommandBuffer, u: &Upscale) -> Option<Image> {
++    let mut replaced = Image::default();
++    // SAFETY: the caller's contract.
++    (unsafe { call(ctx, cmd, u, u.before.into(), &mut replaced) } && replaced.view != 0).then_some(replaced)
++}
++
++/// `turn` is the C side's `before`.
++unsafe fn call(ctx: &VkContext, cmd: VkCommandBuffer, u: &Upscale, turn: u32, replaced: &mut Image) -> bool {
++    let Some(f5) = library().filter(|_| ctx.extensions.f5) else { return false };
++    let mut gpu_name = [0; 256];
++    let name = ctx.device_name.as_bytes();
++    let held = name.len().min(255);
++    gpu_name[..held].copy_from_slice(&name[..held]);
++    let card = &ctx.host().card;
++    let seam = Seam {
++        size: size_of::<Seam>() as u32,
++        before: turn,
++        instance: ctx.instance,
++        gpu: ctx.physical_device,
++        device: ctx.device,
++        cmd: super::tape::driver(cmd),
++        colour: u.colour,
++        depth: u.depth,
++        motion: u.motion,
++        render: u.render,
++        output: u.output,
++        motion_scale: u.motion_scale,
++        jitter: u.jitter,
++        pre_exposure: u.pre_exposure,
++        frame_ms: u.frame_ms,
++        create_flags: u.create_flags,
++        reset: u.reset.into(),
++        reconstruction: u.reconstruction.into(),
++        writes_without_format: 1,
++        gpu_name,
++        vendor: card.vendor,
++        device_id: card.device,
++        vram: ctx.local_vram_mib() << 20,
++    };
++    // SAFETY: the caller's contract; F5 catches its own exceptions.
++    unsafe { (f5.upscale)(&seam, replaced) != 0 }
++}
++
++/// How long the last title frame's depth and motion stand in for a present without its own.
++const KEEP: Duration = Duration::from_millis(500);
++
++/// "Finished Picture" for one swapchain: F5 on the scene the presenter composed, ahead of frame generation and of the
++/// title's UI.
++pub(super) struct Finished {
++    ctx: &'static VkContext,
++    picture: OwnImage,
++    hdr: Option<hdr::Conversion>,
++    last: Option<(TitleMotion, Instant)>,
++    frame: Option<u64>,
++    said: bool,
++}
++
++impl Finished {
++    pub(super) fn new(ctx: &'static VkContext, extent: VkExtent2D, format: VkFormat) -> Result<Self, String> {
++        let usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
++        let size = [extent.width, extent.height];
++        let packed = matches!(format, VK_FORMAT_A2B10G10R10_UNORM_PACK32 | VK_FORMAT_A2R10G10B10_UNORM_PACK32);
++        Ok(Self {
++            ctx,
++            picture: OwnImage::new(ctx, size, VK_FORMAT_R16G16B16A16_SFLOAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, "F5 finished picture")?,
++            hdr: packed.then(|| hdr::Conversion::new(ctx, extent)).transpose()?,
++            last: None,
++            frame: None,
++            said: false,
++        })
++    }
++
++    pub(super) fn pause(&mut self) {
++        self.last = None;
++        self.frame = None;
++    }
++
++    /// The depth and motion for this present: the title frame's own, or for a moment the last ones as a still picture.
++    pub(super) fn follow(&mut self, own: Option<TitleMotion>) -> Option<TitleMotion> {
++        let now = Instant::now();
++        if let Some(own) = own.filter(|own| own.image.depth.is_some()) {
++            self.last = Some((own.clone(), now));
++            return Some(own);
++        }
++        let (last, at) = self.last.as_ref()?;
++        (now.duration_since(*at) < KEEP).then(|| TitleMotion { scale: [0.0; 2], reset: false, ..last.clone() })
++    }
++
++    /// `image` is in PRESENT_SRC and stays there.
++    pub(super) fn record(&mut self, cmd: VkCommandBuffer, image: VkImage, title_frame: u64, guides: Option<&TitleMotion>) {
++        let Some((guides, depth)) = guides.and_then(|guides| Some((guides, guides.image.depth.as_ref()?))) else {
++            self.frame = None;
++            return;
++        };
++        let vectors = &guides.image.motion;
++        let (ctx, picture) = (self.ctx, &self.picture);
++        let (read, write) = (VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        let (general, sampled) = (VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++        let present = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++        let target = self.hdr.as_ref().map_or(image, |hdr| hdr.prepare(cmd, image));
++        barrier(ctx, cmd, &[
++            image_barrier(target, COLOUR, present, read),
++            image_barrier(picture.image, COLOUR, VK_IMAGE_LAYOUT_UNDEFINED, general),
++            image_barrier(vectors.image, vectors.range(), general, sampled),
++            image_barrier(depth.image, depth.range(), general, sampled),
++        ]);
++        blit(ctx, cmd, (target, read), (picture.image, general), picture.size);
++        barrier(ctx, cmd, &[image_barrier(target, COLOUR, read, write)]);
++        let view = |i: &OwnImage, aspect| Image { image: i.image, view: i.view, format: i.format, aspect, size: i.size };
++        let aspect = if depth.format == VK_FORMAT_R32_SFLOAT { VK_IMAGE_ASPECT_COLOR_BIT } else { VK_IMAGE_ASPECT_DEPTH_BIT };
++        let gap = self.frame.is_none_or(|last| title_frame < last || title_frame - last > 8);
++        let upscale = Upscale {
++            before: false,
++            colour: view(picture, VK_IMAGE_ASPECT_COLOR_BIT),
++            depth: view(depth, aspect),
++            motion: view(vectors, VK_IMAGE_ASPECT_COLOR_BIT),
++            render: vectors.size,
++            output: picture.size,
++            motion_scale: std::array::from_fn(|i| guides.scale[i] * vectors.size[i] as f32),
++            jitter: guides.jitter,
++            pre_exposure: 1.0,
++            frame_ms: guides.frame_ms,
++            create_flags: guides.create_flags,
++            reset: guides.reset || gap,
++            reconstruction: false,
++        };
++        let mut unused = Image::default();
++        // SAFETY: the presenter records outside a render pass and holds the guides and this session through the submission.
++        let changed = unsafe { call(ctx, cmd, &upscale, 2, &mut unused) };
++        barrier(ctx, cmd, &[
++            image_barrier(vectors.image, vectors.range(), sampled, general),
++            image_barrier(depth.image, depth.range(), sampled, general),
++        ]);
++        if changed {
++            blit(ctx, cmd, (picture.image, general), (target, write), picture.size);
++        }
++        barrier(ctx, cmd, &[image_barrier(target, COLOUR, write, present)]);
++        if let Some(hdr) = &self.hdr {
++            hdr.finish(cmd, image, changed);
++        }
++        self.frame = Some(title_frame);
++        if changed && !self.said {
++            self.said = true;
++            tracing::info!(title_frame, size = ?picture.size, guides = ?vectors.size, hdr10 = self.hdr.is_some(), "F5: running on the finished picture");
++        }
++    }
++}
++
++/// The idle device is about to be destroyed.
++pub(super) fn device_gone(device: VkDevice) {
++    if let Some(Some(f5)) = LIBRARY.get() {
++        // SAFETY: the device is idle and still valid.
++        unsafe { (f5.gone)(device) };
++    }
++}
+diff --git a/crates/pengvin-vk/src/vk/mod.rs b/crates/pengvin-vk/src/vk/mod.rs
+index 40222428acfe8c3ba51d0e039f871e84ae92cd89..78112e38da08d5d334cf029b592dfdc50bbc7c37 100644
+--- a/crates/pengvin-vk/src/vk/mod.rs
++++ b/crates/pengvin-vk/src/vk/mod.rs
+@@ -19,6 +19,7 @@ pub mod descriptors;
+ pub mod generated;
+ pub mod dlssg;
+ pub mod dlssnr;
++pub mod f5;
+ pub mod feed;
+ pub mod ffi;
+ pub mod frame_pacer;
+diff --git a/crates/pengvin-vk/src/vk/swapchain.rs b/crates/pengvin-vk/src/vk/swapchain.rs
+index 8f479fb8741b335c79e109802c63b59c0a67bd86..cb3f4704271c01b3a8ed238776c37fc8614ab5e7 100644
+--- a/crates/pengvin-vk/src/vk/swapchain.rs
++++ b/crates/pengvin-vk/src/vk/swapchain.rs
+@@ -309,7 +309,7 @@ struct FrameSlot {
+     query: Option<Arc<CompositionQuery>>,
+     pending: Option<Vec<Arc<NativeImage>>>,
+     depth: Option<Arc<super::compose::Grid>>,
+-    motion: Option<Arc<super::dlssg::OwnImage>>,
++    motion: Option<Arc<super::dlssg::Guides>>,
+ }
+ 
+ impl FrameSlot {
+@@ -1420,7 +1420,7 @@ impl SwapchainPresenter {
+         if let Some(leading) = lead.as_deref_mut() {
+             let plain = !self.needs_recreate
+                 && self.dlssg.is_none()
+-                && self.active.as_ref().is_some_and(|a| a.chain.amd.is_none() && a.warp.is_none() && a.neural.is_none());
++                && self.active.as_ref().is_some_and(|a| a.chain.amd.is_none() && a.warp.is_none() && a.neural.as_ref().is_none_or(super::dlssnr::Session::idle));
+             if !plain {
+                 leading.alone();
+                 lead = None;
+@@ -1602,7 +1602,7 @@ impl SwapchainPresenter {
+             }
+             Some(over)
+         });
+-        let neural = active.neural.as_mut().and_then(|session| {
++        let mut neural = active.neural.as_mut().and_then(|session| {
+             if requested && split.is_some() && session.ready(&mut self.neural_build, self.ctx) {
+                 Some(session)
+             } else {
+@@ -1610,8 +1610,10 @@ impl SwapchainPresenter {
+                 None
+             }
+         });
+-        let motion = neural.as_ref().and_then(|_| super::dlssg::take_motion(title_frame))
+-            .filter(|_| planes.first().is_some_and(|base| super::compose::fills(base, self.extent)));
++        let motion = neural.as_mut().and_then(|session| {
++            let own = super::dlssg::take_motion(title_frame);
++            if planes.first().is_some_and(|base| super::compose::fills(base, self.extent)) { session.follow(own) } else { None }
++        });
+         let (over, standalone) = if generating { (split, None) } else { (None, split) };
+         let warped = active.warp.as_mut().and_then(|warp| {
+             if !allow_dlssg || neural.is_some() || over.is_some() || !super::dlssg::warp_enabled() {

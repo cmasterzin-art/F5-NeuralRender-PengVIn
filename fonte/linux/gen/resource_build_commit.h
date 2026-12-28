@@ -1,0 +1,1 @@
+#define VER_BUILD_COMMIT "48a5c9e"

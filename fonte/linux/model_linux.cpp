@@ -1,0 +1,76 @@
+// The neural provider behind the original executor (dlssnr/DlssNrFeature_Vk.cpp): what the forwarder and the model DLL
+// are on Windows. SPDX-License-Identifier: GPL-3.0-only
+#include "pch.h"
+#include <Logger.h>
+#include <Util.h>
+#include <nvsdk_ngx_vk.h>
+#include "f5_model.h"
+#include "model/nvk_model.hpp"
+#include <atomic>
+
+namespace
+{
+VkPhysicalDevice g_gpu; VkDevice g_device; F5Host::TitleMotion g_title; std::filesystem::path g_root;
+std::atomic<unsigned long long> g_evaluated, g_answers, g_resets; std::atomic<unsigned> g_features;
+struct Feature { Backend net; Backend::Tuning tuning; };
+const auto& InfoOf(void* r) { return static_cast<NVSDK_NGX_Resource_VK*>(r)->Resource.ImageViewInfo; }
+}
+
+std::filesystem::path F5Host::ModelRoot() { if (const char* e = getenv("F5_MODEL"); e && *e == '/') return e; return g_root.empty() ? Util::DllPath().parent_path() / "neural" : g_root; }
+void F5Host::SetModelRoot(const std::filesystem::path& p) { g_root = p; }
+void F5Host::SetTitleMotion(const TitleMotion& m) { g_title = m; }
+F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_resets, g_features }; }
+
+extern "C"
+{
+// Four bits, one per entry point, as the forwarder answers; here: every file the provider reads
+int dlssnr_vk_probe(const wchar_t* model)
+{
+    const auto root = std::filesystem::path(model).parent_path(); std::error_code ec; int bits = 15, bit = 0; /* the executor asks for four parts */
+    for (const char* f : { "data", "plan", "g.cubin", "g89.cubin", "frame.spv" }) { if (!std::filesystem::exists(root / f, ec)) { bits &= ~(1 << std::min(bit, 3)); LOG_ERROR("neural provider: {} is missing", (root / f).string()); } ++bit; }
+    return bits;
+}
+int dlssnr_vk_init(const wchar_t*, const wchar_t*, void*, void* gpu, void* device, int)
+{
+    g_gpu = (VkPhysicalDevice) gpu; g_device = (VkDevice) device;
+    return vkGetDeviceProcAddr(g_device, "vkCreateCuModuleNVX") && vkGetDeviceProcAddr(g_device, "vkCmdCuLaunchKernelNVX") ? 1 : 0;
+}
+void* dlssnr_vk_create(void*, void*, unsigned int w, unsigned int h, int preset, float, int, float, float, float, int, int)
+{
+    if (!w || !h || w > 5120 || h > 2880) { LOG_ERROR("neural provider: {}x{} is out of its range", w, h); return nullptr; }
+    if (preset > 0) { static bool said = false; if (!said) { said = true; LOG_WARN("neural provider: only one set of weights (CC_SMALL_FP8) is here; Preset {} runs it too", preset); } }
+    auto f = std::make_unique<Feature>(); f->net.gpu = g_gpu; f->net.d = g_device; f->net.sceneW = w; f->net.sceneH = h; f->net.scale = 1;
+    if (const int rc = f->net.init(F5Host::ModelRoot())) { LOG_ERROR("neural provider: the network could not be built ({})", rc); return nullptr; }
+    ++g_features; return f.release();
+}
+int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, void* depth, void* motion, void* output, unsigned int w, unsigned int h, unsigned int dw, unsigned int dh, unsigned int mw, unsigned int mh, unsigned int dx, unsigned int dy, unsigned int mx, unsigned int my, int depthInverted, int reset, float intensity, int style, float structure, float tone, float skin, int autoMask, float mvX, float mvY)
+{
+    auto* f = static_cast<Feature*>(feature); if (!f || !cmd || !colour || !output) return 0;
+    if (auto* p = static_cast<NVSDK_NGX_Parameter*>(params)) { p->Set("DLSSNR.MVecScaleX", mvX); p->Set("DLSSNR.MVecScaleY", mvY); }
+    const auto &in = InfoOf(colour), &out = InfoOf(output); auto& net = f->net;
+    if (w != net.sceneW || h != net.sceneH || in.Format != VK_FORMAT_R16G16B16A16_SFLOAT || out.Format != in.Format || in.Image == out.Image) return 0;
+    net.mv = {}; net.depth = {};
+    if (depth && dw && dh)
+    {
+        const auto& v = InfoOf(depth); const uint64_t words = uint64_t(dw) * dh;
+        if ((v.Format == VK_FORMAT_D32_SFLOAT || v.Format == VK_FORMAT_D32_SFLOAT_S8_UINT || v.Format == VK_FORMAT_R32_SFLOAT) && words <= net.depthMost) net.depth = { v.Image, v.Format, dw, dh, dx, dy, depthInverted != 0 };
+    }
+    if (motion && mw && mh)
+    {
+        const auto& v = InfoOf(motion); const bool title = v.Image == g_title.image, own = v.Format == VK_FORMAT_R32G32B32A32_SFLOAT;
+        const uint64_t words = uint64_t(mw) * mh * (own ? 4 : 1);
+        if ((own || v.Format == VK_FORMAT_R16G16_SFLOAT) && words <= net.guideMost)
+        {
+            net.mv = { v.Image, v.Format, mw, mh, mx, my, { mvX / mw, mvY / mh } };
+            // Composed vectors at the title's size are in the title's own units too
+            if (title || (g_title.image && !own)) { net.mv.scale[0] = g_title.scale[0]; net.mv.scale[1] = g_title.scale[1]; }
+        }
+    }
+    const auto before = net.completed; if (reset || !net.serial) ++g_resets;
+    const int rc = net.record((VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
+    ++g_evaluated; g_answers += net.completed - before; if (rc) LOG_ERROR("neural provider: recording failed ({})", rc); return rc == 0;
+}
+void dlssnr_vk_release(void* feature) { if (feature) { delete static_cast<Feature*>(feature); --g_features; } }
+int dlssnr_vk_shutdown(void*) { g_device = VK_NULL_HANDLE; return 1; }
+void dlssnr_vk_forget() { g_device = VK_NULL_HANDLE; }
+}

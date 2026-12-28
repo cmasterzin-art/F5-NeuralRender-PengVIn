@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Instala o F5 original (porte para Linux) como um perfil ao lado do PengVIn.
+# O PengVIn oficial nunca é alterado: o perfil tem executável, mods e configurações próprios.
+set -uo pipefail
+export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+PATH=${CARGO_HOME:-$HOME/.cargo}/bin:$PATH
+
+F=$(dirname "$(realpath "$0")")
+P=${PENGVIN_HOME:-"$HOME/.local/share/PengVIn"}
+S=$F/build/source
+titulo='PengVIn · F5'
+marca=pengvin_f5_upscale_v1
+Q=$F/perfil         # o que é do usuário: config.toml e mods
+X=$F/porte          # o que é gerado: executável, F5 e modelo
+A=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+D=${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/f5   # OptiScaler.ini, perfis, temas, traduções e LUTs do F5
+faltou=()
+
+gui=false acao=instalar forcar=false
+for arg; do
+  case $arg in
+    --gui) gui=true ;;
+    --forcar) forcar=true ;;
+    --conferir) acao=conferir ;;
+    --remover) acao=remover ;;
+    --estado) acao=estado ;;
+    *)
+      printf '%s\n' 'f5-pengvin              instala ou atualiza o perfil PengVIn com F5' \
+        'f5-pengvin --forcar     recompila mesmo se já estiver instalado' \
+        'f5-pengvin --conferir   aplica o patch e compila, sem instalar' \
+        'f5-pengvin --remover    apaga o perfil; o PengVIn oficial e suas opções ficam' \
+        'f5-pengvin --estado     mostra o que está instalado' \
+        '--gui usa janelas em vez do terminal'
+      [[ $arg == --help || $arg == -h ]] && exit 0 || exit 2 ;;
+  esac
+done
+if $gui && ! command -v kdialog >/dev/null; then gui=false; fi
+
+mkdir -p "$F"/{logs,build}
+log=$F/logs/$(date +%Y%m%d-%H%M%S)-$acao.log
+barra=()
+
+janela() { kdialog --title "$titulo" "$@" 9>&- 2>/dev/null; }
+barra_diz() {
+  ((${#barra[@]})) || return 0
+  busctl --user call "${barra[@]}" org.kde.kdialog.ProgressDialog setLabelText s "$1" >/dev/null 2>&1 9>&-
+}
+barra_vai() {
+  ((${#barra[@]})) || return 0
+  busctl --user set-property "${barra[@]}" org.kde.kdialog.ProgressDialog value i "$1" >/dev/null 2>&1 9>&-
+}
+barra_fecha() {
+  ((${#barra[@]})) || return 0
+  busctl --user call "${barra[@]}" org.kde.kdialog.ProgressDialog close >/dev/null 2>&1 9>&-
+  barra=()
+}
+passo() {
+  printf '==> %s\n' "$1" | tee -a "$log"
+  barra_diz "$1"
+}
+falha() {
+  trap - EXIT
+  barra_fecha
+  printf '%s\n' "$1" | tee -a "$log" >&2
+  printf 'Registro em %s\n' "$log" >&2
+  if $gui; then janela --error "$1"$'\n\n'"Registro: $log"; fi
+  exit 1
+}
+fim() {
+  barra_fecha
+  printf '%s\n' "$1" | tee -a "$log"
+  if $gui; then janela --msgbox "$1"; fi
+}
+trap barra_fecha EXIT
+trap 'falha "Interrompido. A instalação do PengVIn não foi alterada."' INT TERM
+
+tem_f5() { [[ -x $1 ]] && grep -qaF "$marca" "$1"; }
+jogo_aberto() {
+  local trava=${XDG_STATE_HOME:-$HOME/.local/state}/PengVIn/run.lock
+  [[ -e $trava ]] && ! flock -sn "$trava" true
+}
+launcher_aberto() {
+  local exe
+  for exe in /proc/[0-9]*/exe; do
+    exe=$(readlink "$exe" 2>/dev/null) || continue
+    [[ $exe == "$X"/pengvin* ]] && return 0
+  done
+  return 1
+}
+
+B=$(realpath -e "$P/current" 2>/dev/null) || falha "O PengVIn não está instalado em $P."
+versao=${B##*/}
+rev=$(git -C "$B/source" rev-parse --verify HEAD 2>/dev/null) || falha 'O código-fonte desta versão do PengVIn não foi encontrado. Atualize o PengVIn pelo launcher e tente de novo.'
+[[ $versao == "${rev:0:12}-"* ]] || falha "A pasta $versao e o código-fonte ${rev:0:12} são de versões diferentes. Atualize o PengVIn e tente de novo."
+
+if [[ $acao == estado ]]; then
+  rm -f "$log" 2>/dev/null
+  printf 'PengVIn oficial: %s\n' "$versao"
+  if tem_f5 "$X/pengvin"; then printf 'Perfil com F5: instalado, feito para %s\n' "$(cut -d' ' -f1 "$X/versao" 2>/dev/null)"
+  else echo 'Perfil com F5: não instalado'; fi
+  exit 0
+fi
+
+# A mesma trava do atualizador do PengVIn: os dois nunca compilam ou instalam juntos.
+exec 9>>"$P/update.lock"
+flock -n 9 || falha 'O PengVIn está sendo atualizado. Espere terminar e clique de novo.'
+
+sha_porte=$(cat "$F"/patch/*.patch "$F/f5/SHA256SUMS" | sha256sum | cut -c1-16)
+if [[ $acao == instalar ]] && ! $forcar && tem_f5 "$X/pengvin" && [[ $(cat "$X/versao" 2>/dev/null) == "$versao $sha_porte" ]]; then
+  if ! $gui; then
+    fim "O perfil com F5 já está em dia ($versao). Use --forcar para recompilar."
+    exit 0
+  fi
+  janela --yesno "O perfil com F5 já está em dia ($versao)."$'\n\n''Recompilar mesmo assim?' || exit 0
+fi
+
+if $gui; then
+  read -r -a barra < <(kdialog --title "$titulo" --progressbar 'Preparando…' 100 9>&- 2>/dev/null) || barra=()
+fi
+
+# Um patch que não serve sai inteiro, sem levar os outros junto.
+opcional() { # arquivo, passo, nome
+  local antes
+  [[ -f $F/patch/$1 ]] || return 1
+  passo "$2"
+  antes=$(git -C "$S" write-tree 2>>"$log") || return 1
+  git -C "$S" apply --3way "$F/patch/$1" >>"$log" 2>&1 && return 0
+  git -C "$S" read-tree -u --reset "$antes" >>"$log" 2>&1 &&
+    git -C "$S" clean -fdq >>"$log" 2>&1 || falha 'Não foi possível desfazer um patch que não serve nesta versão.'
+  faltou+=("$3")
+  printf 'Sem %s nesta versão.\n' "$3" | tee -a "$log"
+  return 1
+}
+preparar_fonte() { # $1 = com|sem o patch
+  passo "Preparando o código do PengVIn ${rev:0:12}"
+  if ! git -C "$S" rev-parse --git-dir >/dev/null 2>&1; then
+    rm -rf -- "$S"
+    git init -q "$S" || return 1
+  fi
+  {
+    git -C "$S" fetch -q --no-tags "$B/source" HEAD &&
+      git -C "$S" checkout -q --force --detach "$rev" &&
+      git -C "$S" reset -q --hard "$rev" &&
+      git -C "$S" clean -fdq
+  } >>"$log" 2>&1 || falha 'Não foi possível copiar o código do PengVIn.'
+  [[ $1 == com ]] || return 0
+  passo 'Aplicando o F5'
+  # A mesclagem de três vias precisa dos arquivos originais em que o patch foi feito.
+  git -C "$S" hash-object -w --no-filters -- "$F"/patch/base/* >>"$log" 2>&1 || falha 'Não foi possível preparar o patch.'
+  if ! git -C "$S" apply --3way "$F/patch/pengvin-f5.patch" >>"$log" 2>&1; then
+    local quais
+    quais=$(git -C "$S" diff --name-only --diff-filter=U)
+    [[ -n $quais ]] || quais=$(grep '^error:' "$log" | tail -5)
+    falha "Esta versão do PengVIn mudou trechos que o F5 altera, e o patch precisa ser adaptado. O PengVIn oficial e o perfil instalado continuam como estavam."$'\n\n'"$quais"
+  fi
+  opcional pengvin-cpu.patch 'Aplicando as melhorias de CPU' 'as melhorias de CPU' || true
+  # Sem commit: o PengVIn confere que o executável e o código têm a mesma revisão.
+  git -C "$S" reset -q
+}
+
+compilar() {
+  local cmd features=() vagas status linha feito total
+  for cmd in cargo cc glslangValidator git; do
+    command -v "$cmd" >/dev/null || falha "Falta o programa $cmd, necessário para compilar o PengVIn."
+  done
+  # As mesmas opções que o instalador oficial usa nesta versão.
+  if grep -q '^interpreted = ' "$S/apps/pengvin/Cargo.toml"; then features=(--no-default-features --features launcher); fi
+  vagas=$(awk '/^MemAvailable:/ {print int($2 / 2097152)}' /proc/meminfo)
+  ((vagas >= 1)) || vagas=1
+  ((vagas <= 8)) || vagas=8
+  ((vagas <= $(nproc))) || vagas=$(nproc)
+  passo 'Compilando o PengVIn com o F5 (alguns minutos)'
+  (cd "$S" && CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
+    cargo build --target-dir "$P/staging/target" --release --locked -p pengvin "${features[@]}" --jobs "${JOBS:-$vagas}" 2>&1 9>&-) |
+    tr '\r' '\n' | while IFS= read -r linha; do
+      if [[ $linha =~ Building.*\ ([0-9]+)/([0-9]+) ]]; then
+        feito=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}
+        if ((total > 0)); then barra_vai $((feito * 95 / total)); fi
+      elif [[ -n $linha ]]; then
+        printf '%s\n' "$linha" >>"$log"
+        $gui || printf '%s\n' "$linha"
+      fi
+    done
+  status=${PIPESTATUS[0]}
+  ((status == 0)) || falha "A compilação falhou. O PengVIn oficial e o perfil instalado continuam como estavam."$'\n\n'"$(grep -m3 -A4 '^error' "$log")"
+  novo=$P/staging/target/release/pengvin
+  "$novo" --version >>"$log" 2>&1 || falha 'O executável novo não abre. O PengVIn oficial e o perfil instalado continuam como estavam.'
+}
+
+if [[ $acao == remover ]]; then
+  if jogo_aberto; then falha 'O jogo está aberto. Feche-o e tente de novo.'; fi
+  if launcher_aberto; then falha 'O launcher do perfil com F5 está aberto. Feche-o e tente de novo.'; fi
+  # Só o que este instalador gerou. perfil/ e as opções do F5 ficam para uma nova instalação.
+  rm -rf -- "${F:?}/porte"
+  rm -f -- "${A:?}/pengvin-com-f5.desktop"
+  fim "Perfil com F5 removido. O PengVIn oficial não foi alterado. Suas opções continuam em $Q e $D."
+  exit 0
+fi
+
+passo 'Conferindo os arquivos do F5'
+(cd "$F/f5" && sha256sum --quiet -c SHA256SUMS) >>"$log" 2>&1 || falha "Os arquivos do F5 em $F/f5 estão danificados."
+python3 - "$F/f5/libf5.so" >>"$log" 2>&1 <<'E' || falha 'A biblioteca do F5 não carrega neste sistema.'
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+for name in ("pengvin_mod_entry", "pengvin_f5_upscale_v1", "pengvin_f5_enabled_v1", "pengvin_f5_finished_v1", "pengvin_f5_model_root_v1", "pengvin_f5_device_gone_v1"):
+    getattr(lib, name)
+E
+
+preparar_fonte com
+# O PengVIn só liga o F5 se achar todos os arquivos da rede que ele lista.
+modelo=$(sed -n 's/^const MODEL: .* = \[\(.*\)\];$/\1/p' "$S/crates/pengvin-vk/src/vk/f5.rs" | tr -d '",')
+[[ -n $modelo ]] || falha 'O patch do F5 não lista os arquivos da rede.'
+for arquivo in $modelo; do [[ -f $F/f5/neural/$arquivo ]] || falha "O PengVIn espera o arquivo da rede $arquivo, que não está no pacote do F5."; done
+compilar
+tem_f5 "$novo" || falha 'O executável compilado não contém o F5.'
+ressalva=''
+if ((${#faltou[@]})); then ressalva=$'\n\n'"Esta versão do PengVIn ainda não aceita: $(printf '%s; ' "${faltou[@]}")o resto funciona normalmente."; fi
+
+if [[ $acao == conferir ]]; then
+  fim "O F5 é compatível com esta versão do PengVIn ($versao). Nada foi instalado.$ressalva"
+  exit 0
+fi
+
+if jogo_aberto; then falha 'O jogo está aberto. Feche-o e clique de novo: a compilação já está pronta e será rápida.'; fi
+
+if launcher_aberto; then falha 'O launcher do perfil com F5 está aberto. Feche-o e clique de novo: a compilação já está pronta e será rápida.'; fi
+
+passo 'Montando o perfil'
+monta=$F/.porte.novo
+rm -rf -- "${F:?}/.porte.novo"
+mkdir -p "$monta/runtime" "$Q/mods" "$D"/{themes,translations,LUTs} &&
+  cp --reflink=auto -- "$novo" "$monta/pengvin" && chmod 755 "$monta/pengvin" &&
+  ln -s "$S" "$monta/source" &&
+  cp --reflink=auto -- "$F/f5/libf5.so" "$monta/runtime/" &&
+  cp -r --reflink=auto -- "$F/f5/neural" "$monta/runtime/neural" &&
+  printf '%s %s\n' "$versao" "$sha_porte" >"$monta/versao" || falha 'Não foi possível montar o perfil.'
+
+# Temas, traduções e LUTs do F5; os que o usuário mudou ficam.
+for pasta in themes translations LUTs; do cp -r --update=none --reflink=auto -- "$F/f5/dados/$pasta/." "$D/$pasta/" 2>>"$log"; done
+
+# As opções e os mods começam como cópia dos atuais e depois seguem independentes.
+if [[ ! -e $Q/config.toml ]]; then
+  rm -f -- "$Q/config.toml.novo"
+  python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/PengVIn/config.toml" "$Q/config.toml" "$Q/mods" >>"$log" 2>&1 <<'E' || falha 'Não foi possível preparar as opções do perfil.'
+import json, os, re, sys, tomllib
+source, path, mods = sys.argv[1:]
+text = open(source).read() if os.path.exists(source) else ""
+def put(text, table, key, value):
+    line = f"{key} = {value}"
+    m = re.search(rf"(?ms)^\[{table}\][^\n]*\n(.*?)(?=^\[|\Z)", text)
+    if not m:
+        return text.rstrip("\n") + f"\n\n[{table}]\n{line}\n"
+    body, n = re.subn(rf"(?m)^{key}\s*=.*$", lambda _: line, m[1])
+    if not n:
+        body = line + "\n" + m[1]
+    return text[:m.start(1)] + body + text[m.end(1):]
+text = put(put(text, "title", "mods", json.dumps(mods)), "display", "neural_rendering", "true")
+read = tomllib.loads(text)
+assert read["title"]["mods"] == mods and read["display"]["neural_rendering"] is True
+with open(os.open(path + ".novo", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+    f.write(text)
+os.replace(path + ".novo", path)
+E
+  for mod in "$P"/mods/*/; do [[ ! -d $mod ]] || cp -r --update=none --reflink=auto -- "${mod%/}" "$Q/mods/" 2>>"$log"; done
+fi
+mkdir -p "$Q/mods/f5"
+[[ -e $Q/mods/f5/mod.toml ]] || cp -- "$F/f5/mod/mod.toml" "$Q/mods/f5/"
+cp -- "$F/f5/mod/libf5_mod.so" "$Q/mods/f5/.novo" && mv -fT -- "$Q/mods/f5/.novo" "$Q/mods/f5/libf5_mod.so" || falha 'Não foi possível colocar o mod do F5.'
+
+"$monta/pengvin" --version >>"$log" 2>&1 || falha 'A conferência final falhou.'
+passo 'Instalando o perfil'
+rm -rf -- "${F:?}/.porte.antes"
+[[ ! -d $X ]] || mv -T -- "$X" "$F/.porte.antes" || falha 'Não foi possível guardar o perfil anterior.'
+if ! mv -T -- "$monta" "$X"; then
+  [[ ! -d $F/.porte.antes ]] || mv -T -- "$F/.porte.antes" "$X"
+  falha 'Não foi possível instalar o perfil. O anterior foi mantido.'
+fi
+rm -rf -- "${F:?}/.porte.antes"
+mkdir -p "$A"
+cat >"$A/pengvin-com-f5.desktop" <<E
+[Desktop Entry]
+Type=Application
+Name=PengVIn com F5
+Comment=PengVIn com o F5 Neural Rendering de JanBlade; Insert abre o menu no jogo
+Exec="$X/pengvin" gui --config "$Q/config.toml"
+Icon=pengvin
+Categories=Game;
+StartupWMClass=pengvin
+Terminal=false
+E
+find "$F/logs" -name '*.log' -mtime +30 -delete
+barra_vai 100
+fim "Perfil \"PengVIn com F5\" instalado para ${rev:0:12}. Abra-o pelo menu de aplicativos; no jogo, Insert abre o menu do F5. O PengVIn oficial não foi alterado.$ressalva"
