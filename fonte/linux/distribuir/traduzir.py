@@ -11,6 +11,8 @@ T = [l.split(' => ') for l in r'''
     --conferir) acao=conferir ;; =>     --check|--conferir) acao=conferir ;;
     --remover) acao=remover ;; =>     --remove|--remover) acao=remover ;;
     --estado) acao=estado ;; =>     --status|--estado) acao=estado ;;
+    --abrir) acao=abrir ;; =>     --open|--abrir) acao=abrir ;;
+f5-pengvin --abrir      abre o perfil; se o PengVIn mudou de versão, oferece reaplicar o F5 antes => f5-pengvin --open       open the profile; if PengVIn changed version, offer to reapply F5 first
 f5-pengvin              instala ou atualiza o perfil PengVIn com F5 => f5-pengvin              install or update the PengVIn with F5 profile
 f5-pengvin --forcar     recompila mesmo se já estiver instalado => f5-pengvin --force      build again even if already installed
 f5-pengvin --conferir   aplica o patch e compila, sem instalar => f5-pengvin --check      patch and build without installing
@@ -19,6 +21,18 @@ f5-pengvin --estado     mostra o que está instalado => f5-pengvin --status     
 --gui usa janelas em vez do terminal => --gui uses windows instead of the terminal
 Registro em %s => Log: %s
 "Registro: $log" => "Log: $log"
+# O atalho passa por aqui: depois de uma atualização do PengVIn, o F5 é reaplicado antes de abrir. => # The app menu entry goes through here: after a PengVIn update, F5 is reapplied before opening.
+O F5 instalado não é o desta versão do PengVIn ($versao). Rode f5-pengvin para reaplicar. => The installed F5 is not for this PengVIn version ($versao). Run f5-pengvin to reapply it.
+O PengVIn foi atualizado. Rode f5-pengvin no terminal para reaplicar o F5. => PengVIn was updated. Run f5-pengvin in a terminal to reapply F5.
+'Reaplicar agora' => 'Reapply now'
+'Abrir a versão anterior' => 'Open the previous version'
+'Cancelar' => 'Cancel'
+O PengVIn foi atualizado, e o F5 precisa ser reaplicado. => PengVIn was updated, so F5 has to be reapplied.
+Leva alguns minutos. Suas opções e seus mods ficam como estão. => This takes a few minutes. Your settings and mods stay as they are.
+O PengVIn com F5 não está instalado. Instalar agora? => PengVIn with F5 is not installed. Install it now?
+Leva alguns minutos. => This takes a few minutes.
+# se falhar, o erro já foi mostrado e o perfil anterior abre => # on failure the error was already shown, and the previous profile opens
+O perfil com F5 não está instalado. => The F5 profile is not installed.
 Interrompido. A instalação do PengVIn não foi alterada. => Interrupted. The PengVIn installation was not changed.
 O PengVIn não está instalado em $P. => PengVIn is not installed in $P.
 O código-fonte desta versão do PengVIn não foi encontrado. Atualize o PengVIn pelo launcher e tente de novo. => The source code of this PengVIn version was not found. Update PengVIn from its launcher and try again.

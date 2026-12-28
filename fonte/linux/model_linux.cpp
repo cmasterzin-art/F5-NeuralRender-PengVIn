@@ -21,6 +21,13 @@ void F5Host::SetModelRoot(const std::filesystem::path& p) { g_root = p; }
 void F5Host::SetTitleMotion(const TitleMotion& m) { g_title = m; }
 F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_resets, g_features }; }
 
+void F5Host::RestMemory(void* device, bool now)
+{
+    if (!now && ++F5Memory::quiet < 600) return;
+    F5Memory::quiet = 0; if (now || !g_features) Backend::store.reset();
+    F5Memory::Purge((VkDevice) device);
+}
+
 extern "C"
 {
 // Four bits, one per entry point, as the forwarder answers; here: every file the provider reads
@@ -57,8 +64,8 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
     }
     if (motion && mw && mh)
     {
-        const auto& v = InfoOf(motion); const bool title = v.Image == g_title.image, own = v.Format == VK_FORMAT_R32G32B32A32_SFLOAT;
-        const uint64_t words = uint64_t(mw) * mh * (own ? 4 : 1);
+        const auto& v = InfoOf(motion); const bool title = v.Image == g_title.image, own = Backend::wide(v.Format) != 0;
+        const uint64_t words = uint64_t(mw) * mh * std::max(1, Backend::wide(v.Format));
         if ((own || v.Format == VK_FORMAT_R16G16_SFLOAT) && words <= net.guideMost)
         {
             net.mv = { v.Image, v.Format, mw, mh, mx, my, { mvX / mw, mvY / mh } };

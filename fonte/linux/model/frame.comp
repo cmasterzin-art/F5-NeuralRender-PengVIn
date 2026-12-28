@@ -18,7 +18,7 @@ vec3 read3(Raw from, int i) { return vec3(unpackHalf2x16(from.v[2 * i]), unpackH
 vec3 finite(vec3 c) { return mix(c, vec3(0.), bvec3(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b))); }
 vec2 vector(vec2 uv) {
   const ivec2 q = clamp(ivec2(uv * vec2(p.motionW, p.motionH)), ivec2(0), ivec2(p.motionW, p.motionH) - 1); const int at = q.y * p.motionW + q.x;
-  const vec2 v = p.motionWide == 0 ? unpackHalf2x16(p.motion.v[at]) : uintBitsToFloat(uvec2(p.motion.v[4 * at], p.motion.v[4 * at + 1]));
+  const vec2 v = p.motionWide == 0 ? unpackHalf2x16(p.motion.v[at]) : uintBitsToFloat(uvec2(p.motion.v[p.motionWide * at], p.motion.v[p.motionWide * at + 1]));
   return any(isnan(v)) || any(isinf(v)) ? vec2(0.) : v * vec2(p.scaleX, p.scaleY);
 }
 float depthAt(vec2 uv) { const ivec2 q = clamp(ivec2(uv * vec2(p.depthW, p.depthH)), ivec2(0), ivec2(p.depthW, p.depthH) - 1); return uintBitsToFloat(p.depth.v[q.y * p.depthW + q.x]); }

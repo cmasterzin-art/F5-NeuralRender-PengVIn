@@ -10,6 +10,7 @@
 #include "f5_host.h"
 #include "f5_model.h"
 #include "f5_seam.h"
+#include "meter.h"
 
 namespace
 {
@@ -43,7 +44,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
     if (!s || s->size != sizeof(F5Seam)) return 0;
     try
     {
-        std::lock_guard guard(g_lock); auto& state = State::Instance(); auto* cfg = Config::Instance();
+        std::lock_guard guard(g_lock); F5Meter::Call meter(s->before); auto& state = State::Instance(); auto* cfg = Config::Instance();
         static NVNGX_Parameters* params = new NVNGX_Parameters(API::Vulkan, false);
         if (g_seen != s->device)
         {
@@ -51,6 +52,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
             F5Host::SetGpu({ s->vendorId, s->deviceId, (size_t) s->vram, s->gpuName });
             LOG_INFO("host upscaler: {}x{} -> {}x{}, colour format {}, motion format {}, create flags {:#x}", s->render[0], s->render[1], s->output[0], s->output[1], (int) s->colour.format, (int) s->motion.format, s->createFlags);
         }
+        F5Host::RestMemory(s->device, false);
         const bool ahead = s->before == 1; auto colour = Wrap(s->colour, !ahead), depth = Wrap(s->depth, false), motion = Wrap(s->motion, false);
         params->Set(NVSDK_NGX_Parameter_Color, (void*) (ahead ? &colour : nullptr)); params->Set(NVSDK_NGX_Parameter_Output, (void*) (ahead ? nullptr : &colour));
         params->Set(NVSDK_NGX_Parameter_Depth, (void*) &depth); params->Set(NVSDK_NGX_Parameter_MotionVectors, (void*) &motion);
@@ -81,7 +83,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
 }
 extern "C" __attribute__((visibility("default"))) void pengvin_f5_device_gone_v1(VkDevice device)
 {
-    std::lock_guard guard(g_lock); if (device != g_seen) return; DlssNr::ShutdownVkForDevice(device, "the host is destroying the device"); DlssNr::VkExt::ForgetDevice(device); g_seen = VK_NULL_HANDLE;
+    std::lock_guard guard(g_lock); if (device != g_seen) return; DlssNr::ShutdownVkForDevice(device, "the host is destroying the device"); F5Host::RestMemory(device, true); DlssNr::VkExt::ForgetDevice(device); g_seen = VK_NULL_HANDLE;
 }
 extern "C" __attribute__((visibility("default"))) int pengvin_f5_enabled_v1(void)
 {

@@ -16,6 +16,7 @@
 #include <vector>
 #include <vulkan/vulkan.h>
 #include "planner.hpp"
+#include "../f5_memory.h"
 #define OK(x)                                                                  \
   do {                                                                         \
     VkResult result = (x);                                                     \
@@ -45,9 +46,7 @@ struct Memory {
     uint32_t k = 0;
     while (k < mem.memoryTypeCount && !((req.memoryTypeBits >> k & 1) && (mem.memoryTypes[k].propertyFlags & flags) == flags)) ++k;
     if (k == mem.memoryTypeCount) return 3;
-    VkMemoryAllocateFlagsInfo af{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, nullptr, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &af, req.size, k};
-    OK(vkAllocateMemory(d, &ai, nullptr, &m));
+    OK(F5Memory::Take(d, req.size, k, &m)); // no alignment beyond the memory's own: every block starts one
     OK(vkBindBufferMemory(d, buf, m, 0));
     if (seen) OK(vkMapMemory(d, m, 0, VK_WHOLE_SIZE, 0, (void **)&host));
     VkBufferDeviceAddressInfo bi{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buf};
@@ -56,7 +55,7 @@ struct Memory {
   }
   Memory() = default;
   Memory(const Memory &) = delete;
-  ~Memory() { if (host) vkUnmapMemory(d, m); if (buf) vkDestroyBuffer(d, buf, nullptr); if (m) vkFreeMemory(d, m, nullptr); }
+  ~Memory() { if (host) vkUnmapMemory(d, m); if (buf) vkDestroyBuffer(d, buf, nullptr); if (m) F5Memory::Give(d, m); }
 };
 // The network's constants and working memory, one for up to three passes. A run needs the working memory to itself. Cut in
 // slices it takes that many frames, so the passes take turns: with N of them each gets a new answer about every
@@ -65,7 +64,17 @@ struct Memory {
 struct WeightsOf : Memory {};
 // One size of the network: its layout, index tables and working memory, shared by the passes of that size, which run one after the other.
 struct Sized {
-  Planner plan; Memory tables, work, guides; bool noise = false; // guides: this frame's motion, then its depth
+  Planner plan; Memory tables, work; bool noise = false;
+  std::unique_ptr<Memory> guides; uint64_t guideWords = 0; // this frame's motion, then its depth: as large as they come, made when they do
+  std::vector<std::pair<std::unique_ptr<Memory>, int>> old; // outgrown ones, for as many more runs as the card may still be reading them
+  bool room(VkDevice d, VkPhysicalDevice gpu, uint64_t words) {
+    std::erase_if(old, [](auto &o) { return --o.second < 0; });
+    if (words <= guideWords) return true;
+    if (guides) old.emplace_back(std::move(guides), 32);
+    guides = std::make_unique<Memory>(); guideWords = guides->make(d, gpu, words, false) ? 0 : words;
+    if (!guideWords) guides.reset();
+    return guideWords != 0;
+  }
   Sized(int w, int h) : plan(w, h) {}
 };
 struct Relay {
@@ -118,6 +127,8 @@ struct Backend {
     if (prof.pool) vkDestroyQueryPool(d, prof.pool, nullptr);
     fprintf(stderr, "F5-NVK end frames=%llu complete=%llu resets=%llu\n", serial, completed, resets);
   }
+  // The weights stay through a change of size or passes; the owner drops them when F5 is off.
+  static inline auto &store = *new std::shared_ptr<WeightsOf>; // never destroyed: at exit the device is already gone
   int init(const std::filesystem::path &root) try {
     VkPhysicalDeviceProperties props; vkGetPhysicalDeviceProperties(gpu, &props);
     // GeForce RTX 50 (Blackwell, sm_120) and RTX 40 (Ada, sm_89): the same kernels, compiled for each
@@ -145,17 +156,16 @@ struct Backend {
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.layout = layout; ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, code, "main", nullptr};
     OK(vkCreateComputePipelines(d, VK_NULL_HANDLE, 1, &ci, nullptr, &shader));
 
-    static std::vector<std::weak_ptr<Sized>> sizes; static std::weak_ptr<WeightsOf> store;
+    static std::vector<std::weak_ptr<Sized>> sizes; 
     std::erase_if(sizes, [](auto &a) { return a.expired(); });
     for (auto &weak : sizes) if (auto s = weak.lock(); s && s->tables.d == d && s->plan.valid.w == int(sceneW) && s->plan.valid.h == int(sceneH)) net = s;
     if (!net) {
       auto fresh = std::make_shared<Sized>(sceneW, sceneH); const auto &p = fresh->plan;
       if (int e = fresh->tables.make(d, gpu, p.noise + 2ull * p.field.w * p.field.h)) return e;
       if (int e = fresh->work.make(d, gpu, p.work, false)) return e;
-      if (int e = fresh->guides.make(d, gpu, guideWords() + depthWords(), false)) return e;
       memcpy(fresh->tables.host, p.tables.data(), p.tables.size() * 4); net = fresh; sizes.push_back(net);
     }
-    weights = store.lock(); if (weights && weights->d != d) weights.reset();
+    weights = store; if (weights && weights->d != d) weights.reset();
     if (!weights) {
       std::vector<uint32_t> data; size_t bytes; if (!whole(0, "data", data, bytes) || data.size() != Net::dataWords) return 2;
       data.insert(data.end(), (const uint32_t *)set.fourth, (const uint32_t *)set.fourth + 32);
@@ -172,13 +182,15 @@ struct Backend {
   } catch (const std::exception &e) { fprintf(stderr, "F5-NVK: %s\n", e.what()); return 7; }
 
   // One evaluation: `src` is the display-referred picture the executor made, `dst` gets the model's picture.
+  static int wide(VkFormat f) { return f == VK_FORMAT_R32G32B32A32_SFLOAT ? 4 : f == VK_FORMAT_R32G32_SFLOAT ? 2 : 0; } // words a vector; 0: two binary16 in one
   int record(VkCommandBuffer cmd, Picture src, Picture dst, VkImageLayout guideLayout, bool reset, const Tuning &t) {
     const auto &plan = net->plan; const VkDeviceAddress work = net->work.p, tables = net->tables.p;
     if (!serial) reset = true;
     if (reset) { history = false; ++resets; }
-    const bool moves = mv.image && uint64_t(mv.width) * mv.height * (mv.format == VK_FORMAT_R32G32B32A32_SFLOAT ? 4 : 1) <= guideMost;
+    const bool moves = mv.image && uint64_t(mv.width) * mv.height * std::max(1, wide(mv.format)) <= guideMost;
     const bool deep = moves && depth.image && uint64_t(depth.width) * depth.height <= depthMost;
-    const bool keeps = history && moves; // as the original: no vectors, no history
+    const uint64_t mvWords = moves ? (uint64_t(mv.width) * mv.height * std::max(1, wide(mv.format)) + 63) & ~63ull : 0;
+    const bool keeps = history && moves && net->room(d, gpu, mvWords + (deep ? uint64_t(depth.width) * depth.height : 0)); // as the original: no vectors, no history
     prof.begin(d, cmd);
     auto sync = [&](const auto &label) {
       VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
@@ -202,12 +214,12 @@ struct Backend {
     // What the DLL gives the first block (DLSSNR-AMD nr_runtime.cpp patch_push)
     const float look[8] = {t.intensity, float(t.style), t.tone, t.mask ? 1.f : t.structure, t.mask ? (t.skin < 0 ? t.structure : t.skin) : -1.f, t.mask ? t.structure : -1.f};
     const VkDeviceAddress o = own.p;
-    const Params now{work + 4 * plan.scene, work + 4 * plan.record, tables + 4 * plan.noise, o + 4 * answers[serial & 1], o + 4 * answers[~serial & 1], net->guides.p, net->guides.p + 4 * guideMost, 0,
-      int(sceneW), int(sceneH), plan.field.w, plan.field.h, int(mv.width), int(mv.height), mv.format == VK_FORMAT_R32G32B32A32_SFLOAT, deep ? int(depth.width) : 0, int(depth.height), depth.inverted, keeps, 0, mv.scale[0], mv.scale[1], blend, t.intensity, t.style, 0};
+    const Params now{work + 4 * plan.scene, work + 4 * plan.record, tables + 4 * plan.noise, o + 4 * answers[serial & 1], o + 4 * answers[~serial & 1], keeps ? net->guides->p : 0, keeps ? net->guides->p + 4 * mvWords : 0, 0,
+      int(sceneW), int(sceneH), plan.field.w, plan.field.h, int(mv.width), int(mv.height), wide(mv.format), deep ? int(depth.width) : 0, int(depth.height), depth.inverted, keeps, 0, mv.scale[0], mv.scale[1], blend, t.intensity, t.style, 0};
     vkCmdUpdateBuffer(cmd, own.buf, 4 * controls, sizeof look, look); vkCmdUpdateBuffer(cmd, own.buf, 4 * params, sizeof now, &now);
     fetch(src.image, src.layout, net->work.buf, plan.scene, 0, 0, sceneW, sceneH);
-    if (keeps) fetch(mv.image, guideLayout, net->guides.buf, 0, mv.baseX, mv.baseY, mv.width, mv.height);
-    if (keeps && deep) { const auto a = depth.format == VK_FORMAT_R32_SFLOAT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; fetch(depth.image, guideLayout, net->guides.buf, guideMost, depth.baseX, depth.baseY, depth.width, depth.height, a, depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT ? a | VK_IMAGE_ASPECT_STENCIL_BIT : a); }
+    if (keeps) fetch(mv.image, guideLayout, net->guides->buf, 0, mv.baseX, mv.baseY, mv.width, mv.height);
+    if (keeps && deep) { const auto a = depth.format == VK_FORMAT_R32_SFLOAT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; fetch(depth.image, guideLayout, net->guides->buf, mvWords, depth.baseX, depth.baseY, depth.width, depth.height, a, depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT ? a | VK_IMAGE_ASPECT_STENCIL_BIT : a); }
     sync([] { return "copies in"; });
     const unsigned field = unsigned(plan.field.w) * plan.field.h;
     if (!net->noise) { shade(0, field); net->noise = true; }

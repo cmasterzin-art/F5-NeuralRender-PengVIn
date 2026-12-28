@@ -21,4 +21,5 @@ struct TitleMotion { void* image = nullptr; float scale[2] {}; };
 void SetTitleMotion(const TitleMotion&);
 struct ModelCounters { unsigned long long evaluated = 0, answers = 0, resets = 0; unsigned features = 0; };
 ModelCounters Counters();
+void RestMemory(void* device, bool now); // once a call: what nothing has used for a while goes back to the driver; `now`: the device is about to go
 }

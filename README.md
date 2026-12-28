@@ -7,7 +7,7 @@ A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR
 ## What you need
 
 - **A GeForce RTX 40 or RTX 50 card.** Only the RTX 5070 has been tested. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20, RTX 30 and AMD are not supported.
-- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. The mod was made for PengVIn revision `ea4357c8`; on another one, the installer tells you if it doesn't fit.
+- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version builds on PengVIn `ea4357c8` and `8462b442`; on another one, the installer tells you if it doesn't fit.
 - An up-to-date Linux (glibc 2.43 or newer), with `git`, `cargo`, `cc`, `glslangValidator`, `python3` and `numpy`.
 - **Your own copy of `nvngx_dlssnr.dll`, version 310.9.16.** It is not included because it belongs to NVIDIA and can't be redistributed. The installer checks the version.
 
@@ -21,6 +21,16 @@ bash install.sh
 ```
 
 It generates the network from the DLL, tests it on your GPU and builds PengVIn with F5. The build took about 6 minutes on a Ryzen 5 5500, and can take longer the first time. After that you can delete the folder.
+
+Updating from an older version of this mod? Do the same with the new ZIP. Your settings are kept, and you don't need the DLL again.
+
+## When PengVIn updates
+
+PengVIn's updater only updates the official build, and then reopens that one, without F5. Close it and open **PengVIn with F5** from your app menu: it notices the new version and offers to reapply F5 before opening. If the new version doesn't fit, it tells you and the previous one keeps working. The window needs `kdialog`; without it, run this in a terminal:
+
+```bash
+~/.local/share/PengVIn-F5/f5-pengvin
+```
 
 ## Use
 

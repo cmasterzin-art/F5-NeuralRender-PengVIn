@@ -71,10 +71,20 @@ index 1beb28e17b16b9cfeb1bd83f79e1e0d3521de3ef..bf3d7e86cf4ef6681d57d9efd579d004
  
  #define VK_USE_PLATFORM_WIN32_KHR
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
-index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888f726f82d 100644
+index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..6b1254ab0d8f6045b36e717ba2420d0b7ea3f36b 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 +++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
-@@ -59,6 +59,9 @@
+@@ -2,6 +2,9 @@
+ #include "DlssNr_SuperiorScaling.h"
+ 
+ #include "DlssNrFeature_Vk.h"
++#ifdef F5_LINUX
++#include "f5_memory.h"
++#endif
+ #include "ModelTap.h"
+ #include "DlssNrFeature_Dx12.h"
+ #include "DlssNr_FinishedVk.h"
+@@ -59,6 +62,9 @@
  #include <mutex>
  #include <string>
  #include "../shaders/dlssnr/DlssNr_ColourEncoding.h"
@@ -84,7 +94,31 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
  #include "../shaders/dlssnr/DlssNr_ProxyCurve.h"
  #include "DlssNr_ColourEncodingStatus.h"
  
-@@ -611,6 +614,19 @@ bool LoadForwarder()
+@@ -365,7 +371,11 @@ void DestroyImage(OwnedImage& img)
+         vkDestroyImage(g_vk.device, img.image, nullptr);
+ 
+     if (img.memory != VK_NULL_HANDLE)
++#ifdef F5_LINUX
++        F5Memory::Give(g_vk.device, img.memory);
++#else
+         vkFreeMemory(g_vk.device, img.memory, nullptr);
++#endif
+ 
+     img = OwnedImage {};
+ }
+@@ -433,7 +443,11 @@ bool CreateImage(OwnedImage& img, uint32_t width, uint32_t height, VkFormat form
+     alloc.memoryTypeIndex = FindMemoryTypeIndex(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+ 
+     if (alloc.memoryTypeIndex == UINT32_MAX ||
++#ifdef F5_LINUX
++        F5Memory::Take(g_vk.device, req.size, alloc.memoryTypeIndex, &img.memory) != VK_SUCCESS ||
++#else
+         vkAllocateMemory(g_vk.device, &alloc, nullptr, &img.memory) != VK_SUCCESS ||
++#endif
+         vkBindImageMemory(g_vk.device, img.image, img.memory, 0) != VK_SUCCESS)
+     {
+         LOG_ERROR("DLSS-NR Vulkan: could not back a {}x{} image", width, height);
+@@ -611,6 +625,19 @@ bool LoadForwarder()
      if (g_vk.forwarder != nullptr)
          return g_vk.init != nullptr && g_vk.create != nullptr && g_vk.evaluate != nullptr;
  
@@ -104,7 +138,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
      auto path = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx.dll_dlssnr.dll");
  
      if (!path.has_value())
-@@ -723,6 +739,12 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
+@@ -723,6 +750,12 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
  
  std::optional<std::filesystem::path> FindSnippet()
  {
@@ -117,7 +151,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
      auto snippet = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx_dlssnr.dll");
  
      if (!snippet.has_value())
-@@ -811,10 +833,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
+@@ -811,10 +844,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
  // model stays (g_vk.feature is released only with the device or on Retry/off), but NR runs on the bridge's D3D12
  // device, and the menu has to show that route's controls. That is told by the seam going quiet WHILE a bridge is up; a
  // native Vulkan game that stops calling DLSS for a while (a menu, a loading screen) has no bridge and stays native.
@@ -142,7 +176,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
  
      // With Finished Picture on and NR enabled, NR on a Vulkan game is the D3D12 engine on the private device
      // (native/NativeDriverVk.cpp); a Vulkan model that is still alive (released after the off delay) is not what runs,
-@@ -1054,7 +1090,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1054,7 +1101,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      applied = false;
      auto& cfg = *Config::Instance();
  
@@ -156,7 +190,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
      {
          static bool warnedDeferred = false;
          if (!warnedDeferred)
-@@ -1082,7 +1123,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1082,7 +1134,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          return;
      }
  
@@ -165,7 +199,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
      {
          // The native Vulkan model, and Superior Vulkan, may have been built before Finished Picture was switched on:
          // they are not used any more, so they go after the usual off delay (not NoteOnVk: this is the "not running"
-@@ -1452,7 +1493,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1452,7 +1504,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          if (!snippet.has_value())
          {
@@ -177,7 +211,35 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..24e17fe25fb8cd146251f501d444e888
              return;
          }
  
-@@ -3308,6 +3353,19 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
+@@ -2965,7 +3021,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     {
+         Transition(cmdBuffer, *modelInput, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+         Transition(cmdBuffer, *answer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+-        Transition(cmdBuffer, EdgeCompressionVk::proxy, VK_IMAGE_LAYOUT_GENERAL);
++        // Packed, nothing reads the full proxy again: the unpacked one takes its image when it has the same size.
++        OwnedImage& unpacked = EdgeCompressionVk::proxy.Valid() ? EdgeCompressionVk::proxy : g_vk.proxy;
++        Transition(cmdBuffer, unpacked, VK_IMAGE_LAYOUT_GENERAL);
+         Transition(cmdBuffer, EdgeCompressionVk::answer, VK_IMAGE_LAYOUT_GENERAL);
+ 
+         if (replaceCorrection)
+@@ -2981,14 +3039,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+                 // As on D3D12: no edge-loss correction against the unstyled picture while an input style is on
+                 DlssNr::Spatial::MakeConstants(EdgeCompressionVk::Layout(),
+                                                replaceCorrection && !inputRestyled ? 103 : 102, guides, 1.0f, 1.0f),
+-                reads, EdgeCompressionVk::proxy.view, EdgeCompressionVk::answer.view))
++                reads, unpacked.view, EdgeCompressionVk::answer.view))
+         {
+             EdgeCompressionVk::TurnOff(Spatial::Status::TurnedOffDispatch);
+             g_vk.reset = true;
+             return;
+         }
+ 
+-        ordinaryProxy = &EdgeCompressionVk::proxy;
++        ordinaryProxy = &unpacked;
+         ordinaryAnswer = &EdgeCompressionVk::answer;
+     }
+ 
+@@ -3308,6 +3366,19 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
      EvaluateAtSeamVk(cmd, params, instance, pd, device, false, rayReconstruction, applied);
  }
  
@@ -267,6 +329,28 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..0e7fd429024d0bcd72d40d81fa3da8f5
              {
                  config->DlssNrRunBeforeSr = beforeSr;
                  config->DlssNrDeferredDlss = false;
+diff --git a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl b/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
+index d6867c1f2b65173a8710340d199e2152df11cb99..847f5f87b6949b3fbe6ec70ecf257a823733a06e 100644
+--- a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
++++ b/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
+@@ -146,8 +146,15 @@ bool CreateImages(const Sp::Layout& l, bool supersample, bool replace)
+ 
+     const bool ok = CreateImage(color, l.modelW, l.modelH, working, true) &&
+                     CreateImage(depth, l.modelW, l.modelH, VK_FORMAT_R32_SFLOAT, true) &&
+-                    CreateImage(motion, l.modelW, l.modelH, VK_FORMAT_R32G32B32A32_SFLOAT, true) &&
+-                    CreateImage(proxy, l.ordinaryW, l.ordinaryH, working, true) &&
++                    CreateImage(motion, l.modelW, l.modelH,
++#ifdef F5_LINUX
++                                VK_FORMAT_R32G32_SFLOAT, // the network reads only the two components of the vector
++#else
++                                VK_FORMAT_R32G32B32A32_SFLOAT,
++#endif
++                                true) &&
++                    ((!supersample && !replace && l.ordinaryW == g_vk.proxy.width && l.ordinaryH == g_vk.proxy.height) ||
++                     CreateImage(proxy, l.ordinaryW, l.ordinaryH, working, true)) &&
+                     CreateImage(answer, l.ordinaryW, l.ordinaryH, working, true) &&
+                     (!supersample || (CreateImage(proxyNative, l.nativeW, l.nativeH, working, true) &&
+                                       CreateImage(answerNative, l.nativeW, l.nativeH, working, true)));
 diff --git a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
 index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997251a5a0b 100644
 --- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
@@ -511,6 +595,32 @@ index ee6dceae778fa96b56c0e86760bb6a34bc3e5795..d55224c7f8e47e2e2510bb599832b09b
  
          // if already hooked
          if (_slPCLSetMarker != nullptr)
+diff --git a/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp b/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp
+index d971114bd65b3a0eb95e27d01bb8f5c34a650076..e8b2b24fcec519a57aff8a05e77b5a01ce84abe2 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp
++++ b/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp
+@@ -80,6 +80,21 @@ DlssNrSpatial_Vk::DlssNrSpatial_Vk(std::string InName, VkDevice InDevice, VkPhys
+     std::vector<char> colourCode(dlssnr_spatial_spv, dlssnr_spatial_spv + sizeof(dlssnr_spatial_spv));
+     std::vector<char> guidesCode(dlssnr_spatial_guides_spv,
+                                  dlssnr_spatial_guides_spv + sizeof(dlssnr_spatial_guides_spv));
++#ifdef F5_LINUX
++    // The vectors' image has two components here (DlssNr_Spatial_Vk.inl), the shader names four: it writes without a
++    // named format instead (the host requires shaderStorageImageWriteWithoutFormat).
++    {
++        std::vector<uint32_t> words(guidesCode.size() / 4);
++        std::memcpy(words.data(), guidesCode.data(), guidesCode.size());
++        for (size_t i = 5; i < words.size() && (words[i] >> 16) != 0; i += words[i] >> 16)
++            if ((words[i] & 0xffff) == 25 && words[i + 7] == 2 && words[i + 8] == 1) // OpTypeImage, storage, Rgba32f
++                words[i + 8] = 0;
++        const uint32_t capability[2] = { 2u << 16 | 17, 56 }; // StorageImageWriteWithoutFormat
++        words.insert(words.begin() + 5, capability, capability + 2);
++        guidesCode.resize(words.size() * 4);
++        std::memcpy(guidesCode.data(), words.data(), guidesCode.size());
++    }
++#endif
+ 
+     if (!CreateComputePipeline(_device, _pipelineLayout, &_pipeline, colourCode) ||
+         !CreateComputePipeline(_device, _pipelineLayout, &_guidesPipeline, guidesCode))
 diff --git a/external/streamline/sl_pcl.h b/external/streamline/sl_pcl.h
 index dec5855cc224d6286c6957977325eead4c7fefff..f13372178869f7753ea42a5b95f2b9c1e4b14d62 100644
 --- a/external/streamline/sl_pcl.h

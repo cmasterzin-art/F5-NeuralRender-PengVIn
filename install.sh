@@ -26,10 +26,13 @@ fi
 python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$aqui/f5/libf5.so" || para 'The F5 library does not load on this system. It needs glibc 2.43 or newer, freetype and vulkan-icd-loader.'
 [[ ! -e $X/linux ]] || para "$X is the development folder of the mod. It was left alone."
 certa() { [[ -f $1/data && -f $1/plan ]] && (cd "$1" && sha256sum --quiet -c "$aqui/rede/rede.sha256") >/dev/null 2>&1; }
+# An earlier version of the mod left the same weights here: only the small "plan" is renewed.
+pesos() { [[ -f $X/f5/neural/plan ]] && (cd "$X/f5/neural" 2>/dev/null && grep ' data$' "$aqui/rede/rede.sha256" | sha256sum --quiet -c -) >/dev/null 2>&1; }
 dll=${1:-$aqui/nvngx_dlssnr.dll}
-certa "$X/f5/neural" || [[ -f $dll ]] || para "nvngx_dlssnr.dll version 310.9.16 is missing. Put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll"
+certa "$X/f5/neural" || pesos || [[ -f $dll ]] || para "nvngx_dlssnr.dll version 310.9.16 is missing. Put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll"
 echo "==> Copying to $X"
 mkdir -p "$X/f5" && cp -r -- "$aqui/f5/." "$X/f5/" && rm -rf -- "${X:?}/patch" && cp -r -- "$aqui/patch" "$X/patch" && cp -- "$aqui/f5-pengvin" "$X/.f5-pengvin" && chmod 755 "$X/.f5-pengvin" && mv -fT -- "$X/.f5-pengvin" "$X/f5-pengvin" || para 'Could not copy the files.'
+if ! certa "$X/f5/neural" && pesos; then echo '==> Renewing the network file'; python3 "$aqui/rede/replan.py" "$X/f5/neural" || true; fi
 if ! certa "$X/f5/neural"; then echo '==> Generating the network from your DLL'; bash "$aqui/rede/gerar.sh" "$dll" "$X/f5/neural" || para 'Could not generate the network.'; fi
 echo '==> Testing the network on your GPU'
 python3 "$aqui/prova/prova.py" "$X/f5" || para 'The network did not give the expected result on this GPU, so F5 was not installed. Please open a GitHub issue with the lines above.'

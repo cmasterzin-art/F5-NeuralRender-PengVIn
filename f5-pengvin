@@ -26,12 +26,14 @@ for arg; do
     --check|--conferir) acao=conferir ;;
     --remove|--remover) acao=remover ;;
     --status|--estado) acao=estado ;;
+    --open|--abrir) acao=abrir ;;
     *)
       printf '%s\n' 'f5-pengvin              install or update the PengVIn with F5 profile' \
         'f5-pengvin --force      build again even if already installed' \
         'f5-pengvin --check      patch and build without installing' \
         'f5-pengvin --remove     delete the profile; the official PengVIn and your settings stay' \
         'f5-pengvin --status     show what is installed' \
+        'f5-pengvin --open       open the profile; if PengVIn changed version, offer to reapply F5 first' \
         '--gui uses windows instead of the terminal'
       [[ $arg == --help || $arg == -h ]] && exit 0 || exit 2 ;;
   esac
@@ -71,7 +73,7 @@ falha() {
 fim() {
   barra_fecha
   printf '%s\n' "$1" | tee -a "$log"
-  if $gui; then janela --msgbox "$1"; fi
+  if $gui && [[ -z ${F5_ABRINDO:-} ]]; then janela --msgbox "$1"; fi
 }
 trap barra_fecha EXIT
 trap 'falha "Interrupted. The PengVIn installation was not changed."' INT TERM
@@ -90,6 +92,34 @@ launcher_aberto() {
   return 1
 }
 
+sha_porte=$(cat "$F"/patch/*.patch "$F/f5/SHA256SUMS" | sha256sum | cut -c1-16)
+
+# The app menu entry goes through here: after a PengVIn update, F5 is reapplied before opening.
+if [[ $acao == abrir ]]; then
+  versao=$(realpath -e "$P/current" 2>/dev/null) && versao=${versao##*/} || versao=
+  feito=$(cat "$X/versao" 2>/dev/null)
+  if [[ -n $versao && $feito != "$versao $sha_porte" ]] && ! jogo_aberto && ! launcher_aberto; then
+    if ! $gui; then
+      printf '%s\n' "The installed F5 is not for this PengVIn version ($versao). Run f5-pengvin to reapply it." >&2
+      ! command -v notify-send >/dev/null || notify-send "$titulo" "PengVIn was updated. Run f5-pengvin in a terminal to reapply F5." || true
+    else
+      if tem_f5 "$X/pengvin"; then
+        janela --yes-label 'Reapply now' --no-label 'Open the previous version' --cancel-label 'Cancel' --yesnocancel \
+          'PengVIn was updated, so F5 has to be reapplied.'$'\n\n''This takes a few minutes. Your settings and mods stay as they are.'
+      else
+        janela --yesno 'PengVIn with F5 is not installed. Install it now?'$'\n\n''This takes a few minutes.' || exit 0
+      fi
+      case $? in
+        0) F5_ABRINDO=1 "$F/f5-pengvin" --gui || true ;;  # on failure the error was already shown, and the previous profile opens
+        1) ;;
+        *) exit 0 ;;
+      esac
+    fi
+  fi
+  tem_f5 "$X/pengvin" || falha 'The F5 profile is not installed.'
+  exec "$X/pengvin" gui --config "$Q/config.toml"
+fi
+
 B=$(realpath -e "$P/current" 2>/dev/null) || falha "PengVIn is not installed in $P."
 versao=${B##*/}
 rev=$(git -C "$B/source" rev-parse --verify HEAD 2>/dev/null) || falha 'The source code of this PengVIn version was not found. Update PengVIn from its launcher and try again.'
@@ -107,7 +137,6 @@ fi
 exec 9>>"$P/update.lock"
 flock -n 9 || falha 'PengVIn is being updated. Wait for it to finish and try again.'
 
-sha_porte=$(cat "$F"/patch/*.patch "$F/f5/SHA256SUMS" | sha256sum | cut -c1-16)
 if [[ $acao == instalar ]] && ! $forcar && tem_f5 "$X/pengvin" && [[ $(cat "$X/versao" 2>/dev/null) == "$versao $sha_porte" ]]; then
   if ! $gui; then
     fim "The F5 profile is already up to date ($versao). Use --force to build it again."
@@ -284,7 +313,7 @@ cat >"$A/pengvin-com-f5.desktop" <<E
 Type=Application
 Name=PengVIn with F5
 Comment=PengVIn with JanBlade's F5 Neural Rendering; Insert opens the menu in game
-Exec="$X/pengvin" gui --config "$Q/config.toml"
+Exec="$F/f5-pengvin" --abrir --gui
 Icon=pengvin
 Categories=Game;
 StartupWMClass=pengvin
