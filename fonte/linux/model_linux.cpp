@@ -75,6 +75,7 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
             if (title || (g_title.image && !own)) { net.mv.scale[0] = g_title.scale[0]; net.mv.scale[1] = g_title.scale[1]; }
         }
     }
+    { const auto& k = F5Host::skin; net.skin = { k.on, k.show, k.first, k.last, k.memory, k.detail, k.colour, k.restDetail, k.restColour, k.texture }; }
     const auto before = net.completed; if (reset || !net.serial) ++g_resets;
     const int rc = net.record((VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
     ++g_evaluated; g_answers += net.completed - before; if (rc) LOG_ERROR("neural provider: recording failed ({})", rc); return rc == 0;

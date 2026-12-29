@@ -8,9 +8,10 @@
 layout(local_size_x = 64) in;
 layout(buffer_reference, std430) buffer Raw { uint v[]; };
 layout(buffer_reference, std430) buffer Params {
-  Raw scene, record, noise, last, next, motion, depth, spare; // picture (4 binary16), network input, noise, last answer, this answer, guides
+  Raw scene, record, noise, last, next, motion, depth, skin; // picture (4 binary16), network input, noise, last answer, this answer, guides, the skin mask's tokens: [2 averages of the score][colour]
   int w, h, fieldW, fieldH, motionW, motionH, motionWide, depthW, depthH, depthInverted, history, reserved;
   float scaleX, scaleY, keep, intensity; int style; float seed;
+  int cols, rows, skinMode, turn; float memory, skinDetail, skinColour, restDetail, restColour, pore, skinFrom; // the skin mask: tokens; 0 off, 1 on, 2 shown; which of the two averages is this frame's
 };
 layout(push_constant) uniform Push { Params p; Raw numbers, tiles; uint count, op; };
 
@@ -34,6 +35,23 @@ vec3 lastAnswer(vec2 at) { // Catmull-Rom in five bilinear taps
   const vec2 p0 = clamp(c - 1., lo, hi), pm = clamp(c + w2 / wc, lo, hi), p2 = clamp(c + 2., lo, hi);
   const float l = w0.x * wc.y, u = w0.y * wc.x, m = wc.x * wc.y, d = w3.y * wc.x, r = w3.x * wc.y;
   return (l * bilinear(vec2(p0.x, pm.y)) + u * bilinear(vec2(pm.x, p0.y)) + m * bilinear(pm) + d * bilinear(vec2(pm.x, p2.y)) + r * bilinear(vec2(p2.x, pm.y))) / (l + u + m + d + r);
+}
+
+// What the network was shown, in the free half word of its answer: next frame it tells whether the thing that was there is still there.
+vec3 tint(vec3 c) { const vec3 k = sqrt(clamp(c, 0., 1.)); return vec3(dot(k, vec3(.25, .5, .25)), .5 * (k.r - k.b) + .5, .5 * k.g - .25 * (k.r + k.b) + .5); }
+uint seen(vec3 c) { const vec3 t = tint(c); return uint(t.x * 255. + .5) | uint(t.y * 15. + .5) << 8 | uint(t.z * 15. + .5) << 12; }
+vec3 seenAt(ivec2 q) { q = clamp(q, ivec2(0), ivec2(p.w, p.h) - 1); const uint u = p.last.v[2 * (q.y * p.w + q.x) + 1] >> 16; return vec3(float(u & 255u) / 255., float(u >> 8 & 15u) / 15., float(u >> 12) / 15.); }
+vec3 shown(ivec2 q) { q = clamp(q, ivec2(0), ivec2(p.w, p.h) - 1); return tint(finite(read3(p.scene, q.y * p.w + q.x))); }
+// 1: what is around q now was there too; 0: something else was, so the last answer is about that. Each of the nine pixels then has to lie among the
+// 25 of now, and the other way round: one that merely resembles the new surroundings does not pass alone.
+float apart(vec3 gap) { return smoothstep(.03, .08, max(gap.x, .7 * (max(gap.y, gap.z) - .04))); }
+float same(ivec2 q, vec2 from) {
+  const ivec2 at = ivec2(floor(from)); vec3 lo3 = vec3(1.), hi3 = vec3(0.), a3 = vec3(1.), b3 = vec3(0.);
+  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { const vec3 c = shown(q + ivec2(x, y)), o = seenAt(at + ivec2(x, y)); lo3 = min(lo3, c); hi3 = max(hi3, c); a3 = min(a3, o); b3 = max(b3, o); }
+  if (apart(max(abs(b3 - hi3), abs(a3 - lo3))) == 0.) return 1.; // most of the picture: the 25 could only bring them closer
+  vec3 lo = lo3, hi = hi3, a = a3, b = b3;
+  for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) if (max(abs(x), abs(y)) == 2) { const vec3 c = shown(q + ivec2(x, y)), o = seenAt(at + ivec2(x, y)); lo = min(lo, c); hi = max(hi, c); a = min(a, o); b = max(b, o); }
+  return 1. - apart(max(max(b3 - hi, lo - a3), max(hi3 - b, a - lo3)));
 }
 
 uint pcg(uint v) { v = (v >> ((v >> 28) + 4u)) ^ v; return v * 0x108EF2D9u; }
@@ -63,6 +81,70 @@ vec3 look(ivec2 q) {
   }
   return p.style == 0 ? rgb : nr_style_grade(uint(p.style), base, rgb, I);
 }
+#include "skin_weights.glsl"
+// The skin mask as DlssNr_SkinMask.h makes it: a fitted readout of the network's own numbers for each 16x16 pixels, steadied, then brought to the
+// pixels along the edges of the picture.
+vec3 perceptual(vec3 c) { return pow(clamp(finite(c), 0., 1.), vec3(1. / 2.2)); }
+float e4m3(uint b) { const uint e = b >> 3 & 15u, m = b & 7u; const float v = e == 0u ? float(m) * exp2(-9.) : float(8u + m) * exp2(float(e) - 10.); return (b & 128u) != 0u ? -v : v; }
+void token(uint n) {
+  const ivec2 t = ivec2(n % uint(p.cols), n / uint(p.cols)); const uint tile = tiles.v[t.y / 4 * (p.cols / 4) + t.x / 4]; float score = kSkinBias;
+  const uint row = uint(t.y % 4 * 4 + t.x % 4), g = row & 7u; // rows g and g + 8 of the tile share lanes 4g..4g+3
+  for (uint c = 0u; c < 8u; ++c) for (uint l = 0u; l < 4u; ++l) for (uint k = 0u; k < 2u; ++k) {
+    const uint u = numbers.v[tile * 1024u + c * 128u + (g * 4u + l) * 4u + k * 2u + (row >> 3)];
+    for (uint i = 0u; i < 4u; ++i) score += kSkin[c * 32u + (k * 2u + (i >> 1)) * 8u + l * 2u + (i & 1u)] * e4m3(u >> 8u * i & 255u);
+  }
+  if (isnan(score) || isinf(score)) score = 0.;
+  vec3 sum = vec3(0.); const ivec2 lo = t * 16, hi = min(lo + 16, ivec2(p.w, p.h)); const bool inside = all(lessThan(lo, ivec2(p.w, p.h)));
+  if (inside) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) { const ivec2 k = lo + (hi - lo) * (2 * ivec2(x, y) + 1) / 16; sum += perceptual(read3(p.scene, k.y * p.w + k.x)); }
+  sum /= 64.; const uint all = uint(p.cols * p.rows); float held = score;
+  if (p.history != 0 && p.memory > 0. && inside) {
+    const float was = uintBitsToFloat(p.skin.v[uint(p.turn ^ 1) * all + n]); const vec2 size = vec2(p.w, p.h);
+    const float move = length(vector((vec2(lo) + 8.) / size) * size);
+    if (!isnan(was) && !isinf(was)) held = mix(score, was, p.memory * (1. - smoothstep(.15, .4, abs(score - was))) * (1. - smoothstep(.5, 2., move)));
+  }
+  p.skin.v[uint(p.turn) * all + n] = floatBitsToUint(held); p.skin.v[2u * all + 2u * n] = packHalf2x16(sum.rg); p.skin.v[2u * all + 2u * n + 1u] = packHalf2x16(vec2(sum.b, inside ? 1. : 0.));
+}
+void breadth(uint n) { // how much of the surroundings of token n, 9x9 tokens, is skin: a face up close or one far away
+  const ivec2 t = ivec2(n % uint(p.cols), n / uint(p.cols)); const uint all = uint(p.cols * p.rows), at = 2u * all + 2u * n + 1u; float sum = 0.;
+  for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) { const ivec2 k = clamp(t + 2 * ivec2(x, y), ivec2(0), ivec2(p.cols, p.rows) - 1); sum += smoothstep(p.skinFrom - .1, p.skinFrom + .1, uintBitsToFloat(p.skin.v[uint(p.turn) * all + uint(k.y * p.cols + k.x)])); }
+  const vec2 b = unpackHalf2x16(p.skin.v[at]); if (b.y > 0.) p.skin.v[at] = packHalf2x16(vec2(b.x, 1. + sum / 25.));
+}
+float skinAt(ivec2 q, vec3 base, out float broad) {
+  const vec3 here = perceptual(base); const vec2 t = (vec2(q) + .5) / 16. - .5; const ivec2 t0 = ivec2(floor(t)); const vec2 f = t - vec2(t0); const uint all = uint(p.cols * p.rows); float sum = 0., total = 0.; broad = 0.;
+  for (int k = 0; k < 4; ++k) {
+    const ivec2 o = ivec2(k & 1, k >> 1), c = clamp(t0 + o, ivec2(0), ivec2(p.cols, p.rows) - 1); const uint n = uint(c.y * p.cols + c.x); const vec2 b = unpackHalf2x16(p.skin.v[2u * all + 2u * n + 1u]);
+    const float d = distance(here, vec3(unpackHalf2x16(p.skin.v[2u * all + 2u * n]), b.x)), near = (o.x == 1 ? f.x : 1. - f.x) * (o.y == 1 ? f.y : 1. - f.y), w = min(b.y, 1.) * near * max(exp(-.5 * d * d / (.12 * .12)), 1e-3); broad += near * max(b.y - 1., 0.);
+    sum += w * uintBitsToFloat(p.skin.v[uint(p.turn) * all + n]); total += w;
+  }
+  return total > 1e-8 ? smoothstep(p.skinFrom - .1, p.skinFrom + .1, sum / total) : 0.;
+}
+float stops(vec3 c) { return log2(dot(c, kLuma) + 1. / 64.); }
+vec3 baseAt(ivec2 q) { const uint f = 4u * uint(q.y * p.fieldW + q.x); return vec3(unpackHalf2x16(p.record.v[f]), unpackHalf2x16(p.record.v[f + 1u]).x); }
+// What the skin's surface has over its surroundings, in stops: more of the network's, and the game's own where the network smoothed it away.
+float pores(ivec2 q, vec3 base) {
+  const float a = stops(read3(p.next, q.y * p.w + q.x)), b = stops(base); float sa = 0., sb = 0., wa = 1., wb = 1., na = 0., nb = 0., ma = 1., mb = 1.;
+  for (int y = -3; y <= 3; ++y) for (int x = -3; x <= 3; ++x) {
+    if (x == 0 && y == 0) continue;
+    const ivec2 k = clamp(q + ivec2(x, y), ivec2(0), ivec2(p.w, p.h) - 1); const float da = stops(read3(p.next, k.y * p.w + k.x)) - a, db = stops(baseAt(k)) - b, r = exp(-.18 * float(x * x + y * y));
+    const float u = r * exp(-da * da * 9.), v = r * exp(-db * db * 9.); sa += u * da; wa += u; sb += v * db; wb += v;
+    if (max(abs(x), abs(y)) == 1) { const float s = exp(-.6 * float(x * x + y * y)); na += s * u * da; ma += s * u; nb += s * v * db; mb += s * v; } // across an edge of the face there is no surface
+  }
+  const float mine = na / ma - sa / wa, game = nb / mb - sb / wb; // without what is a single pixel wide: that is noise
+  const float all = mine + (mine * game > 0. ? sign(game) * max(abs(game) - abs(mine), 0.) : abs(mine) < .01 ? game : 0.);
+  return 2. * all * smoothstep(.004, .03, abs(all)) / (1. + 4. * abs(all)); // not the network's faint weave, and spots stay spots
+}
+vec3 skinned(ivec2 q, vec3 rgb) { // the strengths of the resolve's skin controls (dlssnr.hlsl), then the skin's texture
+  const vec3 base = baseAt(q); float broad; const float mask = skinAt(q, base, broad); if (p.skinMode == 2) return vec3(mask);
+  const float detail = mix(p.restDetail, p.skinDetail, mask), colour = mix(p.restColour, p.skinColour, mask), y0 = dot(base, kLuma), y1 = dot(rgb, kLuma);
+  if (detail != 1. || colour != 1.) {
+    const vec3 c0 = base / max(y0, 1e-6), c1 = rgb / max(y1, 1e-6); float y = mix(y0, y1, detail); vec3 c = mix(c0, c1, colour);
+    if (detail > 1.) y = max(y, .5 * min(y0, y1));
+    if (colour > 1.) c = max(c1 + (colour - 1.) * smoothstep(.15, .35, min(y0, y1)) * (c1 - c0), .5 * min(c0, c1));
+    rgb = clamp(c * y, 0., 1.);
+  }
+  if (p.pore > 0. && mask > 0.) { const float top = max(rgb.r, max(rgb.g, rgb.b)); rgb *= min(exp2(clamp(p.pore * mix(.35, 1.8, smoothstep(.25, .65, broad)) * mask * pores(q, base), -.6, .6)), max(1., 1. / max(top, 1e-6))); }
+  return rgb;
+}
 uint down2(vec2 v) { // to binary16, towards zero; v >= 0
   const uint u = packHalf2x16(v); const vec2 r = unpackHalf2x16(u); return u - (r.x > v.x ? 1u : 0u) - (r.y > v.y ? 0x10000u : 0u);
 }
@@ -79,7 +161,7 @@ void main() {
   if (op == 1u) { // the network's input for field pixel n; past the picture's right and bottom edge the field is its mirror image
     ivec2 q = ivec2(n % uint(p.fieldW), n / uint(p.fieldW)); const ivec2 size = ivec2(p.w, p.h);
     q = clamp(mix(q, 2 * size - q - 2, greaterThanEqual(q, size)), ivec2(0), size - 1);
-    const vec3 colour = finite(read3(p.scene, q.y * p.w + q.x)); vec3 before = colour; bool own = true;
+    const vec3 colour = finite(read3(p.scene, q.y * p.w + q.x)); vec3 before = colour; bool own = true; float trust = 1.;
     if (p.history != 0) {
       const vec2 uv = (vec2(q) + .5) / vec2(size); vec2 at = uv;
       if (p.depthW != 0) { // the vector of whichever of five neighbours is nearest to the camera, so that edges move with the thing in front
@@ -87,16 +169,28 @@ void main() {
         for (int k = 0; k < 4; ++k) { const vec2 there = uv + vec2((k & 1) * 2 - 1, (k >> 1) * 2 - 1) / vec2(size); const float d = depthAt(there); if (p.depthInverted != 0 ? d > best : d < best) { best = d; at = there; } }
       }
       const vec2 v = vector(at); own = v == vector(uv);
-      before = lastAnswer((uv + v) * vec2(size));
+      const vec2 from = (uv + v) * vec2(size); trust = any(lessThan(from, vec2(0.))) || any(greaterThan(from, vec2(size))) ? 0. : same(q, from);
+      before = lastAnswer(from);
     }
-    p.record.v[4u * n] = packHalf2x16(colour.rg); p.record.v[4u * n + 1u] = packHalf2x16(vec2(colour.b, before.r)); p.record.v[4u * n + 2u] = packHalf2x16(before.gb); p.record.v[4u * n + 3u] = own ? 0u : 1u;
+    p.record.v[4u * n] = packHalf2x16(colour.rg); p.record.v[4u * n + 1u] = packHalf2x16(vec2(colour.b, before.r)); p.record.v[4u * n + 2u] = packHalf2x16(before.gb); p.record.v[4u * n + 3u] = (own ? 0u : 1u) | uint(trust * 255. + .5) << 8;
+    return;
+  }
+  if (op == 4u) { // a pixel follows the least trusted one around it: rejected alone, thin lines of the old thing would be left between the others
+    const ivec2 q = ivec2(n % uint(p.fieldW), n / uint(p.fieldW)); uint least = 255u;
+    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) { const ivec2 k = clamp(q + 2 * ivec2(x, y), ivec2(0), ivec2(p.fieldW, p.fieldH) - 1); least = min(least, p.record.v[4 * (k.y * p.fieldW + k.x) + 3] >> 8 & 255u); }
+    if (least == 255u) return; // what op 1 left: nothing above bit 15 means whole trust
+    const uint m = p.record.v[4u * n + 1u]; const float keep = float(least) / 255.; const vec3 colour = vec3(unpackHalf2x16(p.record.v[4u * n]), unpackHalf2x16(m).x);
+    const vec3 before = mix(colour, vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[4u * n + 2u])), keep);
+    p.record.v[4u * n + 1u] = packHalf2x16(vec2(colour.b, before.r)); p.record.v[4u * n + 2u] = packHalf2x16(before.gb); p.record.v[4u * n + 3u] |= (255u - least) << 16;
     return;
   }
   if (op == 3u) { // Intensity and Style for pixel n, from the answer op 2 kept
-    const vec3 rgb = look(ivec2(n % uint(p.w), n / uint(p.w)));
+    const ivec2 q = ivec2(n % uint(p.w), n / uint(p.w)); vec3 rgb = look(q); if (p.skinMode != 0) rgb = skinned(q, rgb);
     p.scene.v[2u * n] = packHalf2x16(rgb.rg); p.scene.v[2u * n + 1u] = (p.scene.v[2u * n + 1u] & 0xffff0000u) | packHalf2x16(vec2(rgb.b, 0.));
     return;
   }
+  if (op == 5u) { token(n); return; }
+  if (op == 6u) { breadth(n); return; }
   // the answer for pixel n % 16 of token tile n / 16
   const uint tile = tiles.v[n >> 4]; if (tile == 0xffffffffu) return;
   const uint r = n & 15u; const ivec2 q = ivec2((tile & 0xffffu) * 4u + (r & 3u), (tile >> 16) * 4u + (r >> 2)); if (q.x >= p.w || q.y >= p.h) return;
@@ -107,9 +201,9 @@ void main() {
   vec3 rgb = clamp(sum.rgb * .25 + base, 0., 1.);
   if (p.history != 0) {
     const vec2 uv = (vec2(q) + .5) / vec2(p.w, p.h);
-    const vec3 before = p.record.v[4 * f + 3] == 0u ? vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[4 * f + 2])) : lastAnswer((uv + vector(uv)) * vec2(p.w, p.h));
-    rgb = clamp(mix(rgb, before, clamp(p.keep / (1. + exp(-sum.a)), 0., 1.)), 0., 1.);
+    const vec3 before = (p.record.v[4 * f + 3] & 0xff0001u) == 0u ? vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[4 * f + 2])) : lastAnswer((uv + vector(uv)) * vec2(p.w, p.h));
+    rgb = clamp(mix(rgb, before, clamp(p.keep / (1. + exp(-sum.a)), 0., 1.) * (1. - float(p.record.v[4 * f + 3] >> 16) / 255.)), 0., 1.);
   }
-  p.next.v[2 * i] = down2(rgb.rg); p.next.v[2 * i + 1] = down2(vec2(rgb.b, 0.));
+  p.next.v[2 * i] = down2(rgb.rg); p.next.v[2 * i + 1] = down2(vec2(rgb.b, 0.)) | seen(base) << 16;
   p.scene.v[2 * i] = packHalf2x16(rgb.rg); p.scene.v[2 * i + 1] = (p.scene.v[2 * i + 1] & 0xffff0000u) | packHalf2x16(vec2(rgb.b, 0.));
 }

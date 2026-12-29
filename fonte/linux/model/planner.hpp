@@ -16,7 +16,7 @@
 struct Planner {
   enum Space { Work, Table, Weight, Control, Number };
   struct Arg { Space space; uint64_t at; }; // words from the start of the space; a number as it is
-  // kernel -1: zero `gx` words at a[0]; -2: frame.comp's last step for gx tiles, a = {numbers, tiles}
+  // kernel -3: the skin mask; -1: zero `gx` words at a[0]; -2: frame.comp's last step for gx tiles, a = {numbers, tiles}
   struct Step { int block, kernel; unsigned gx, gy, warps; std::vector<Arg> a; };
   enum Kind { Weights, Gains, Floats16, Copy, Bias };
   struct Blob { Kind kind; unsigned to, from, K, N; };
@@ -26,6 +26,7 @@ struct Planner {
   std::vector<Step> steps; std::vector<uint32_t> tables; std::vector<Blob> blobs;
   uint64_t work = 0; unsigned weights = 0;
   uint64_t record = 0, scene = 0; // frame.comp's record of the field (4 words a pixel) and the picture on its way in and out (2 words a pixel)
+  uint64_t skin = 0; unsigned skinOrder = 0; int cols = 0, rows = 0; // the numbers the skin mask is read from (block 23's, 256 a token of 16x16 pixels), where each tile of 4x4 tokens lies
   uint64_t noise = 0;             // in the tables, behind what the host fills in: 2 words a pixel of the field, made on the card
 
   Planner(int w, int h) : valid{w, h} {
@@ -123,6 +124,7 @@ private:
         run(b, "p1024_512_h_16", x->size(), 16, {{"X", cur}, {"W", mat(m[0])}, {"Y16", PAR}});
         run(b, "up512", N, 1, {{"X", PAR}, {"PI", halved(od[b], *x)}, {"S", skipAt[10]}, {"SI", gather(od[10], od[b])}, {"GU", gains(B.up, 512)}, {"Y", nxt}}); cur = nxt; x = &od[b]; continue;
       }
+      if (b == 24) { skin = cur; skinOrder = table(od[23].inv); cols = lv[4].w; rows = lv[4].h; steps.push_back({b, -3, 0, 0, 0, {}}); }
       const unsigned sc = blob(Copy, B.scale, H, 0, H);
       if (b >= 11 && b <= 18) {
         const uint64_t n = N * 16;

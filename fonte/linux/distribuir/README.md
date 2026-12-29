@@ -40,6 +40,8 @@ Open **PengVIn with F5** from your app menu. The effect is on from the start: Pe
 - Too slow? Use 1 pass, then **Before Super Resolution**, then a lower **Model resolution**.
 - Still shimmering? Raise **Stability** (0.60 by default), just above **Pass 1**. If fast-moving things look soft, lower it.
 - **Image > Override** and **Sharpness** sharpen the result. Start at 0.3 or 0.4: sharpening also brings back some shimmer.
+- **Skin mask** finds skin with the network itself. **Skin texture** (1 by default, 0 turns it off) strengthens pores, wrinkles and relief on skin only. **Preview mask** shows what counts as skin, in white. If **Mask in use** says "colour", turn on **Read skin from the model**.
+- Skin looks dirty or grainy? Lower **Skin texture**.
 - Blotchy skin? Lower **Skin Structure** and **Local Structure** to 1.
 
 ## Known gaps
@@ -47,6 +49,9 @@ Open **PengVIn with F5** from your app menu. The effect is on from the start: Pe
 - Whether it works, and how fast, on anything other than the RTX 5070.
 - Output to an HDR display has not been tested.
 - There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
+- The skin mask can pick up small patches that are not skin, such as light clothes or wood.
+- With 2 or more passes, a faint trail can remain behind moving things.
+- **Faces only** in the input styles still finds skin by colour. **Tone and structure per region** and **Skin softening** are not available on Linux.
 - **Fake HDR** in the Image tab does nothing on Linux yet.
 - Optical F5Low, Superior Scaling with a private DLSS and "Run the model before Super Resolution" are not available on Linux.
 

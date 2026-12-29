@@ -64,7 +64,7 @@ struct Memory {
 struct WeightsOf : Memory {};
 // One size of the network: its layout, index tables and working memory, shared by the passes of that size, which run one after the other.
 struct Sized {
-  Planner plan; Memory tables, work; bool noise = false;
+  Planner plan; Memory tables, work, skin; bool noise = false; int turn = 0; bool skinHeld = false; float structure = 1; // skin: the tokens of the first pass's mask, which every pass follows
   std::unique_ptr<Memory> guides; uint64_t guideWords = 0; // this frame's motion, then its depth: as large as they come, made when they do
   std::vector<std::pair<std::unique_ptr<Memory>, int>> old; // outgrown ones, for as many more runs as the card may still be reading them
   bool room(VkDevice d, VkPhysicalDevice gpu, uint64_t words) {
@@ -115,6 +115,8 @@ struct Backend {
   uint64_t guideMost{}, depthMost{};
   unsigned long long serial = 0, completed = 0;
   struct Tuning { float intensity = 1, structure = 1, tone = 1, skin = -1; int style = 0; bool mask = true; };
+  // The skin mask of the network's own numbers. first: this pass reads it; last: the picture that goes back, where strengths above 1, the texture and the preview belong.
+  struct Skin { bool on = false, show = false, first = true, last = true; float memory = 0, detail = 1, colour = 1, restDetail = 1, restColour = 1, texture = 0; } skin;
   struct Picture { VkImage image; VkImageLayout layout; };
 
   ~Backend() {
@@ -163,6 +165,7 @@ struct Backend {
       auto fresh = std::make_shared<Sized>(sceneW, sceneH); const auto &p = fresh->plan;
       if (int e = fresh->tables.make(d, gpu, p.noise + 2ull * p.field.w * p.field.h)) return e;
       if (int e = fresh->work.make(d, gpu, p.work, false)) return e;
+      if (int e = fresh->skin.make(d, gpu, 4ull * p.cols * p.rows, false)) return e;
       memcpy(fresh->tables.host, p.tables.data(), p.tables.size() * 4); net = fresh; sizes.push_back(net);
     }
     weights = store; if (weights && weights->d != d) weights.reset();
@@ -214,8 +217,15 @@ struct Backend {
     // What the DLL gives the first block (DLSSNR-AMD nr_runtime.cpp patch_push)
     const float look[8] = {t.intensity, float(t.style), t.tone, t.mask ? 1.f : t.structure, t.mask ? (t.skin < 0 ? t.structure : t.skin) : -1.f, t.mask ? t.structure : -1.f};
     const VkDeviceAddress o = own.p;
-    const Params now{work + 4 * plan.scene, work + 4 * plan.record, tables + 4 * plan.noise, o + 4 * answers[serial & 1], o + 4 * answers[~serial & 1], keeps ? net->guides->p : 0, keeps ? net->guides->p + 4 * mvWords : 0, 0,
-      int(sceneW), int(sceneH), plan.field.w, plan.field.h, int(mv.width), int(mv.height), wide(mv.format), deep ? int(depth.width) : 0, int(depth.height), depth.inverted, keeps, 0, mv.scale[0], mv.scale[1], blend, t.intensity, t.style, 0};
+    if (skin.on && skin.first) { net->turn ^= 1; net->structure = t.structure; }
+    if (!skin.on) net->skinHeld = false;
+    const auto part = [&](float v) { return skin.last ? v : std::min(v, 1.f); };
+    const float memory = keeps && net->skinHeld ? skin.memory : 0.f; const bool worked = skin.on && (skin.first || net->skinHeld);
+    const bool skins = worked && ((skin.last && (skin.show || skin.texture > 0)) || part(skin.detail) != 1 || part(skin.colour) != 1 || part(skin.restDetail) != 1 || part(skin.restColour) != 1);
+    const Params now{work + 4 * plan.scene, work + 4 * plan.record, tables + 4 * plan.noise, o + 4 * answers[serial & 1], o + 4 * answers[~serial & 1], keeps ? net->guides->p : 0, keeps ? net->guides->p + 4 * mvWords : 0, net->skin.p,
+      int(sceneW), int(sceneH), plan.field.w, plan.field.h, int(mv.width), int(mv.height), wide(mv.format), deep ? int(depth.width) : 0, int(depth.height), depth.inverted, keeps, 0, mv.scale[0], mv.scale[1], blend, t.intensity, t.style, 0,
+      plan.cols, plan.rows, skins ? skin.last && skin.show ? 2 : 1 : 0, net->turn, memory, part(skin.detail), part(skin.colour), part(skin.restDetail), part(skin.restColour), skin.last ? skin.texture : 0,
+      .35f + std::clamp(.36f * (net->structure - 1), 0.f, .28f)}; // more structure than the readout was fitted at lifts the score of everything else (measured on two scenes, 1 to 2)
     vkCmdUpdateBuffer(cmd, own.buf, 4 * controls, sizeof look, look); vkCmdUpdateBuffer(cmd, own.buf, 4 * params, sizeof now, &now);
     fetch(src.image, src.layout, net->work.buf, plan.scene, 0, 0, sceneW, sceneH);
     if (keeps) fetch(mv.image, guideLayout, net->guides->buf, 0, mv.baseX, mv.baseY, mv.width, mv.height);
@@ -224,8 +234,10 @@ struct Backend {
     const unsigned field = unsigned(plan.field.w) * plan.field.h;
     if (!net->noise) { shade(0, field); net->noise = true; }
     shade(1, field); sync([] { return "record"; });
+    if (keeps) { shade(4, field); sync([] { return "trust"; }); }
     for (auto &s : plan.steps) {
       if (s.kernel == -1) { vkCmdFillBuffer(cmd, net->work.buf, 4 * s.a[0].at, 4ull * s.gx, 0); sync([] { return "zero"; }); continue; }
+      if (s.kernel == -3) { if (skin.on && skin.first) { shade(5, unsigned(plan.cols) * plan.rows, work + 4 * plan.skin, tables + 4 * plan.skinOrder); sync([] { return "skin"; }); shade(6, unsigned(plan.cols) * plan.rows); sync([] { return "breadth"; }); net->skinHeld = true; } continue; }
       if (s.kernel == -2) { shade(2, 16 * s.gx, work + 4 * s.a[0].at, tables + 4 * s.a[1].at); sync([] { return "answer"; }); continue; }
       VkDeviceAddress at[16]; const void *args[16]; size_t n = 0;
       for (auto &a : s.a) { // a number may be a 32-bit parameter: the low half
@@ -236,7 +248,7 @@ struct Backend {
       VkCuLaunchInfoNVX li{VK_STRUCTURE_TYPE_CU_LAUNCH_INFO_NVX, nullptr, kernels[s.kernel], s.gx, s.gy, 1, 32u * s.warps, 1, 1, 0, n, args};
       vkCmdCuLaunchKernelNVX(cmd, &li); sync([&] { return std::string(Net::kernels[s.kernel].name) + " b" + std::to_string(s.block); });
     }
-    if (t.intensity != 1 || t.style) { shade(3, sceneW * sceneH); sync([] { return "look"; }); }
+    if (t.intensity != 1 || t.style || skins) { shade(3, sceneW * sceneH); sync([] { return "look"; }); }
     const VkBufferImageCopy back{4 * plan.scene, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sceneW, sceneH, 1}};
     turn(dst.image, dst.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); vkCmdCopyBufferToImage(cmd, net->work.buf, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &back); turn(dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst.layout);
     sync([] { return "copy out"; });
@@ -247,8 +259,8 @@ struct Backend {
 private:
   static constexpr float blend = 0.76708984375f; // the model's own blend_scale (block 30; DLSSNR-AMD nr_runtime.cpp)
   struct Push { VkDeviceAddress params, numbers, tiles; unsigned count, op; };
-  struct Params { VkDeviceAddress scene, record, noise, last, next, motion, depth, spare; int w, h, fieldW, fieldH, motionW, motionH, motionWide, depthW, depthH, depthInverted, history, reserved; float scaleX, scaleY, keep, intensity; int style; float seed; };
-  static_assert(sizeof(Params) == 136 && sizeof(Push) == 32);
+  struct Params { VkDeviceAddress scene, record, noise, last, next, motion, depth, skin; int w, h, fieldW, fieldH, motionW, motionH, motionWide, depthW, depthH, depthInverted, history, reserved; float scaleX, scaleY, keep, intensity; int style; float seed; int cols, rows, skinMode, turn; float memory, skinDetail, skinColour, restDetail, restColour, texture, skinFrom, unused; };
+  static_assert(sizeof(Params) == 184 && sizeof(Push) == 32);
   VkShaderModule code{}; VkPipeline shader{}; VkPipelineLayout layout{}; // frame.comp
   VkCuModuleNVX cuModule{}; std::vector<VkCuFunctionNVX> kernels;
   PFN_vkCreateCuModuleNVX vkCreateCuModuleNVX{}; PFN_vkCreateCuFunctionNVX vkCreateCuFunctionNVX{}; PFN_vkCmdCuLaunchKernelNVX vkCmdCuLaunchKernelNVX{}; PFN_vkDestroyCuFunctionNVX vkDestroyCuFunctionNVX{}; PFN_vkDestroyCuModuleNVX vkDestroyCuModuleNVX{};

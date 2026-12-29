@@ -40,12 +40,17 @@ Abra **PengVIn with F5** no menu de aplicativos. O efeito já vem ligado: a opç
 - Ficou pesado? Use 1 passe, depois **Before Super Resolution**, depois **Model resolution** menor.
 - Ainda cintila? Aumente **Stability** (vem em 0,60), logo acima de **Pass 1**. Se coisas rápidas ficarem borradas, diminua.
 - **Image > Override** e **Sharpness** dão nitidez ao resultado. Comece em 0,3 ou 0,4: a nitidez também traz de volta um pouco da cintilância.
+- **Skin mask** encontra a pele usando a própria rede. **Skin texture** (vem em 1; 0 desliga) reforça poros, rugas e relevo só na pele. **Preview mask** mostra em branco o que conta como pele. Se **Mask in use** disser "colour", ligue **Read skin from the model**.
+- Pele parecendo suja ou granulada? Diminua **Skin texture**.
 - Pele com manchas? Baixe **Skin Structure** e **Local Structure** para 1.
 
 ## O que ainda não se sabe
 
 - Se funciona e com que velocidade em qualquer placa que não seja a RTX 5070. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
 - A saída em monitor HDR não foi testada.
+- A máscara de pele pode pegar manchas pequenas que não são pele, como roupa clara ou madeira.
+- Com 2 ou mais passes, ainda pode ficar um rastro fraco atrás do que se move.
+- **Faces only**, nos estilos de entrada, ainda acha a pele pela cor. **Tone and structure per region** e **Skin softening** não existem no Linux.
 - **Fake HDR**, na aba Image, ainda não faz nada no Linux.
 - Optical F5Low, Superior Scaling com DLSS privado e "Run the model before Super Resolution" não existem no Linux.
 
