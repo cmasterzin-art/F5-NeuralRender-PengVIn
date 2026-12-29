@@ -4,9 +4,9 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D now; layout(binding = 1) uniform sampler2D last; layout(binding = 2) uniform sampler2D motion; layout(binding = 3) uniform sampler2D depth;
 layout(binding = 4, rgba16f) uniform writeonly image2D next;
-layout(push_constant) uniform Push { vec2 scale; float keep; int hdr, inverted, fresh; };
-vec3 squeeze(vec3 c) { return hdr != 0 ? c / (1. + max(c.r, max(c.g, c.b))) : c; } // a bright spark does not outweigh the rest
-vec3 widen(vec3 c) { return hdr != 0 ? c / max(1. - max(c.r, max(c.g, c.b)), 1e-4) : c; }
+layout(push_constant) uniform Push { vec2 scale; float keep; int hdr, inverted, fresh; float white; };
+vec3 squeeze(vec3 c) { return hdr != 0 ? c / (white + max(c.r, max(c.g, c.b))) : c; } // a bright spark does not outweigh the rest
+vec3 widen(vec3 c) { return hdr != 0 ? c * white / max(1. - max(c.r, max(c.g, c.b)), 1e-4) : c; }
 vec3 to(vec3 c) { return vec3(dot(c, vec3(.25, .5, .25)), .5 * (c.r - c.b), dot(c, vec3(-.25, .5, -.25))); }
 vec3 from(vec3 c) { const float t = c.x - c.z; return vec3(t + c.y, c.x + c.z, t - c.y); }
 vec3 at(ivec2 q, ivec2 most) { const vec3 c = texelFetch(now, clamp(q, ivec2(0), most), 0).rgb; return to(squeeze(mix(max(c, vec3(0.)), vec3(0.), bvec3(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b))))); }

@@ -72,6 +72,7 @@ Open **PengVIn with F5** from your app menu. The effect is on from the start: Pe
 
 - Whether it works, and how fast, on anything other than the RTX 5070, AMD included.
 - Output to an HDR display has not been tested.
+- **Before** and **After Super Resolution** showing no effect was reported on 0.5.5. 0.5.6 fixes errors that weakened them, but this has not been confirmed in the game yet. **Finished Picture** works.
 - There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
 - The skin mask can pick up small patches that are not skin, such as light clothes or wood.
 - A faint trail can still remain behind moving things, more so with 2 or more passes.

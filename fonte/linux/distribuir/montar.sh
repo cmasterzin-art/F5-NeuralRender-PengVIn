@@ -14,7 +14,7 @@ chmod 755 "$S/f5/libf5.so"; (cd "$S/f5"; find . -type f ! -name SHA256SUMS -prin
 cp -- "$D"/rede/* "$F"/linux/model/{manifest.py,net_plan.h,nets.py} "$S/rede/"; (cd "$F/f5/neural"; sha256sum data data-a plan plan-a) > "$S/rede/rede.sha256"
 cp -- "$F/f5/LICENSE" "$S/licencas/GPL-3.0.txt"; cp -- "$F/linux/model/LICENCAS-MIT.txt" "$S/licencas/"; cp -r -- "$F/upstream/f5/Licenses" "$S/licencas/F5"
 # Fonte correspondente: as mudanças no F5 e a parte Linux
-git -C "$F/upstream/f5" diff --full-index 48a5c9e > "$S/fonte/f5-linux.patch"
+git -C "$F/upstream/f5" diff --full-index --binary 48a5c9e > "$S/fonte/f5-linux.patch"
 tar -C "$F/linux" --exclude='./obj*' --exclude='*.pyc' --exclude=__pycache__ --exclude='./host-merge*' --exclude='./distribuir/prova/prova' -cf - . | tar -C "$S/fonte/linux" -xf -
 python3 -I - "$S/fonte/linux" "$F" <<'P'
 import os, sys

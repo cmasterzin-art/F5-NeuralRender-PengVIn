@@ -72,6 +72,7 @@ Abra **PengVIn with F5** no menu de aplicativos. O efeito já vem ligado: a opç
 
 - Se funciona e com que velocidade em qualquer placa que não seja a RTX 5070, inclusive AMD. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
 - A saída em monitor HDR não foi testada.
+- Na 0.5.5, houve relato de **Before** e **After Super Resolution** sem efeito nenhum. A 0.5.6 corrige erros que enfraqueciam os dois, mas isso ainda não foi confirmado no jogo. O **Finished Picture** funciona.
 - A máscara de pele pode pegar manchas pequenas que não são pele, como roupa clara ou madeira.
 - Ainda pode ficar um rastro fraco atrás do que se move, mais ainda com 2 ou mais passes.
 - **Faces only**, nos estilos de entrada, ainda acha a pele pela cor. **Tone and structure per region** e **Skin softening** não existem no Linux.

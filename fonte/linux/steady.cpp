@@ -7,7 +7,7 @@
 
 namespace
 {
-struct Push { float scale[2], keep; int hdr, inverted, fresh; };
+struct Push { float scale[2], keep; int hdr, inverted, fresh; float white; };
 struct Image { VkImage image {}; VkDeviceMemory memory {}; VkImageView view {}; };
 constexpr unsigned kSets = 16;
 struct State
@@ -54,7 +54,7 @@ void F5Steady::Drop()
     vkDestroyDescriptorPool(g.d, g.pool, nullptr); vkDestroyPipeline(g.d, g.pipe, nullptr); vkDestroyPipelineLayout(g.d, g.layout, nullptr); vkDestroyDescriptorSetLayout(g.d, g.sets, nullptr); vkDestroySampler(g.d, g.sampler, nullptr); g = {};
 }
 
-bool F5Steady::Run(const F5Seam& s, float keep)
+bool F5Steady::Run(const F5Seam& s, float keep, float white)
 {
     if (keep <= 0) { g.filled = false; return false; }
     if (g.failed || !s.motion.view || !s.depth.view) return false;
@@ -72,11 +72,20 @@ bool F5Steady::Run(const F5Seam& s, float keep)
     vkUpdateDescriptorSets(g.d, 5, w, 0, nullptr);
     if (!g.filled) turn(last.image, VK_IMAGE_LAYOUT_UNDEFINED, general);
     turn(next.image, VK_IMAGE_LAYOUT_UNDEFINED, general); turn(s.colour.image, general, general);
-    const Push push { { s.motionScale[0] / s.render[0], s.motionScale[1] / s.render[1] }, std::min(keep, 1.f) * .92f, int(s.createFlags & 1), int(s.createFlags >> 3 & 1), fresh };
+    const Push push { { s.motionScale[0] / s.render[0], s.motionScale[1] / s.render[1] }, std::min(keep, 1.f) * .92f, int(s.createFlags & 1), int(s.createFlags >> 3 & 1), fresh, std::isfinite(white) && white > 0 ? white : 1.f };
     vkCmdBindPipeline(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe); vkCmdBindDescriptorSets(s.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g.layout, 0, 1, &set, 0, nullptr); vkCmdPushConstants(s.cmd, g.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
     vkCmdDispatch(s.cmd, (g.w + 7) / 8, (g.h + 7) / 8, 1); turn(next.image, general, general);
+    if (s.colour.format == VK_FORMAT_R16G16B16A16_SFLOAT) // a copy also runs on a queue without graphics
+    {
+        VkImageCopy same {}; same.srcSubresource = same.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; same.extent = { g.w, g.h, 1 };
+        vkCmdCopyImage(s.cmd, next.image, general, s.colour.image, general, 1, &same);
+    }
+    else
+    {
     VkImageBlit whole {}; whole.srcSubresource = whole.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; whole.srcOffsets[1] = whole.dstOffsets[1] = { int(g.w), int(g.h), 1 };
-    vkCmdBlitImage(s.cmd, next.image, general, s.colour.image, general, 1, &whole, VK_FILTER_NEAREST); turn(s.colour.image, general, general);
+    vkCmdBlitImage(s.cmd, next.image, general, s.colour.image, general, 1, &whole, VK_FILTER_NEAREST);
+    }
+    turn(s.colour.image, general, general);
     if (!g.filled) LOG_INFO("stability {:.2f} runs on the host's picture, {}x{}", keep, g.w, g.h);
     g.filled = true; return true;
 }
