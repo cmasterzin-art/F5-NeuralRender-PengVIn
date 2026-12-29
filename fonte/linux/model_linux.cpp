@@ -6,6 +6,7 @@
 #include <nvsdk_ngx_vk.h>
 #include "f5_host.h"
 #include "f5_model.h"
+#include "f5_amd.h"
 #include "model/nvk_model.hpp"
 #include <atomic>
 
@@ -13,7 +14,7 @@ namespace
 {
 VkPhysicalDevice g_gpu; VkDevice g_device; F5Host::TitleMotion g_title; std::filesystem::path g_root;
 std::atomic<unsigned long long> g_evaluated, g_answers, g_resets; std::atomic<unsigned> g_features;
-struct Feature { Backend net; Backend::Tuning tuning; };
+struct Feature { Backend net; Backend::Tuning tuning; F5Amd::Net* amd = nullptr; unsigned w = 0, h = 0; ~Feature() { F5Amd::Drop(amd); } };
 const auto& InfoOf(void* r) { return static_cast<NVSDK_NGX_Resource_VK*>(r)->Resource.ImageViewInfo; }
 }
 
@@ -25,8 +26,9 @@ F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_re
 
 void F5Host::RestMemory(void* device, bool now)
 {
+    if (F5Amd::On()) { F5Amd::Tick(now); return; }
     if (!now && ++F5Memory::quiet < 600) return;
-    F5Memory::quiet = 0; if (now || !g_features) Backend::store.reset();
+    F5Memory::quiet = 0; if (now || !g_features) Backend::forget();
     F5Memory::Purge((VkDevice) device);
 }
 
@@ -35,6 +37,7 @@ extern "C"
 // Four bits, one per entry point, as the forwarder answers; here: every file the provider reads
 int dlssnr_vk_probe(const wchar_t* model)
 {
+    if (F5Amd::On()) return 15;
     const auto root = std::filesystem::path(model).parent_path(); std::error_code ec; int bits = 15, bit = 0; /* the executor asks for four parts */
     for (const char* f : { "data", "plan", "g.cubin", "g89.cubin", "frame.spv" }) { if (!std::filesystem::exists(root / f, ec)) { bits &= ~(1 << std::min(bit, 3)); LOG_ERROR("neural provider: {} is missing", (root / f).string()); } ++bit; }
     return bits;
@@ -42,21 +45,33 @@ int dlssnr_vk_probe(const wchar_t* model)
 int dlssnr_vk_init(const wchar_t*, const wchar_t*, void*, void* gpu, void* device, int)
 {
     g_gpu = (VkPhysicalDevice) gpu; g_device = (VkDevice) device;
+    if (F5Amd::On()) return 1;
     return vkGetDeviceProcAddr(g_device, "vkCreateCuModuleNVX") && vkGetDeviceProcAddr(g_device, "vkCmdCuLaunchKernelNVX") ? 1 : 0;
 }
 void* dlssnr_vk_create(void*, void*, unsigned int w, unsigned int h, int preset, float, int, float, float, float, int, int)
 {
     if (!w || !h || w > 5120 || h > 2880) { LOG_ERROR("neural provider: {}x{} is out of its range", w, h); return nullptr; }
-    if (preset > 0) { static bool said = false; if (!said) { said = true; LOG_WARN("neural provider: only one set of weights (CC_SMALL_FP8) is here; Preset {} runs it too", preset); } }
-    auto f = std::make_unique<Feature>(); f->net.gpu = g_gpu; f->net.d = g_device; f->net.sceneW = w; f->net.sceneH = h; f->net.scale = 1;
-    if (const int rc = f->net.init(F5Host::ModelRoot())) { LOG_ERROR("neural provider: the network could not be built ({})", rc); return nullptr; }
+    if (F5Amd::On())
+    {
+        auto f = std::make_unique<Feature>(); f->w = w; f->h = h; f->amd = F5Amd::Make(w, h, preset == 1); if (!f->amd) return nullptr;
+        ++g_features; return f.release();
+    }
+    // As the library: 1 is Preset A, the older and larger network; 2 is Preset B, the newer one, which Default means in version 310.9
+    std::unique_ptr<Feature> f; int rc = 8;
+    for (bool large = preset == 1; rc == 8; large = false)
+    {
+        f = std::make_unique<Feature>(); f->net.gpu = g_gpu; f->net.d = g_device; f->net.sceneW = w; f->net.sceneH = h; f->net.scale = 1; f->net.large = large;
+        rc = f->net.init(F5Host::ModelRoot());
+        if (rc == 8) { if (!large) break; LOG_ERROR("neural provider: Preset A's network (data-a, plan-a) is not here or not of this build; Preset B runs instead. Run install.sh with your nvngx_dlssnr.dll to make it"); }
+    }
+    if (rc) { LOG_ERROR("neural provider: the network could not be built ({})", rc); return nullptr; }
     ++g_features; return f.release();
 }
 int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, void* depth, void* motion, void* output, unsigned int w, unsigned int h, unsigned int dw, unsigned int dh, unsigned int mw, unsigned int mh, unsigned int dx, unsigned int dy, unsigned int mx, unsigned int my, int depthInverted, int reset, float intensity, int style, float structure, float tone, float skin, int autoMask, float mvX, float mvY)
 {
     auto* f = static_cast<Feature*>(feature); if (!f || !cmd || !colour || !output) return 0;
     if (auto* p = static_cast<NVSDK_NGX_Parameter*>(params)) { p->Set("DLSSNR.MVecScaleX", mvX); p->Set("DLSSNR.MVecScaleY", mvY); }
-    const auto &in = InfoOf(colour), &out = InfoOf(output); auto& net = f->net;
+    const auto &in = InfoOf(colour), &out = InfoOf(output); auto& net = f->net; if (f->amd) { net.sceneW = f->w; net.sceneH = f->h; }
     if (w != net.sceneW || h != net.sceneH || in.Format != VK_FORMAT_R16G16B16A16_SFLOAT || out.Format != in.Format || in.Image == out.Image) return 0;
     net.mv = {}; net.depth = {};
     if (depth && dw && dh)
@@ -68,13 +83,22 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
     {
         const auto& v = InfoOf(motion); const bool title = v.Image == g_title.image, own = Backend::wide(v.Format) != 0;
         const uint64_t words = uint64_t(mw) * mh * std::max(1, Backend::wide(v.Format));
-        if ((own || v.Format == VK_FORMAT_R16G16_SFLOAT) && words <= net.guideMost)
+        if ((own || v.Format == VK_FORMAT_R16G16_SFLOAT) && (f->amd || words <= net.guideMost))
         {
             net.mv = { v.Image, v.Format, mw, mh, mx, my, { mvX / mw, mvY / mh } };
             // Composed vectors at the title's size are in the title's own units too
             if (title || (g_title.image && !own)) { net.mv.scale[0] = g_title.scale[0]; net.mv.scale[1] = g_title.scale[1]; }
         }
     }
+    if (f->amd)
+    {
+        F5Amd::Vectors v; const auto& m = net.mv; // the adapter reads the whole image
+        if (m.image && !mx && !my && InfoOf(motion).Width == mw && InfoOf(motion).Height == mh) v = { m.image, m.format, mw, mh, { m.scale[0], m.scale[1] } };
+        ++g_evaluated; if (reset) ++g_resets;
+        const int rc = F5Amd::Record(f->amd, (VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, v, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
+        g_answers += rc == 1; return rc >= 0;
+    }
+    net.told = Config::Instance()->DlssNrMemory.value_or_default();
     { const auto& k = F5Host::skin; net.skin = { k.on, k.show, k.first, k.last, k.memory, k.detail, k.colour, k.restDetail, k.restColour, k.texture }; }
     const auto before = net.completed; if (reset || !net.serial) ++g_resets;
     const int rc = net.record((VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });

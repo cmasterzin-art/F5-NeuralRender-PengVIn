@@ -1,4 +1,3 @@
-import hashlib
 import math
 import struct
 import subprocess
@@ -6,11 +5,6 @@ import sys
 from pathlib import Path
 
 data = Path(sys.argv[1]).read_bytes()
-if (
-    hashlib.sha256(data).hexdigest()
-    != "7e966e2639dbec6596aa0bac3b8761137d2c40ca8cb4aca30df7ca10043c6e33"
-):
-    raise ValueError("Modelo CC_SMALL_FP8 desconhecido")
 entries = {}
 at = 16
 for _ in range(struct.unpack_from("<I", data, 8)[0]):
@@ -57,11 +51,10 @@ from array import array
 blocks = entries
 
 
-def params(b, L):
+def params(b, L, kind):
     global entries
     entries = blocks["block" + str(b)]
     H = L // 32
-    kind = 0 if b == 0 else 1 if b % 2 or b >= 22 else 2
     lift = []
     if b == 0:
         raw = halves("input_lift")

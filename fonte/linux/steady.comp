@@ -28,7 +28,9 @@ void main() {
       const vec3 mean = sum / 9., spread = sqrt(max(squares / 9. - mean * mean, vec3(0.))) * 1.25 + 1.5 / 255.;
       const vec3 before = to(squeeze(max(old(there, vec2(size)), vec3(0.)))), off = (before - mean) / spread; const float out1 = max(abs(off.x), max(abs(off.y), abs(off.z)));
       const vec3 held = out1 > 1. ? mean + (before - mean) / out1 : before; // towards the mean, so the hue holds
-      rgb = mix(mine, held, keep / (1. + .5 * max(out1 - 1., 0.)));
+      // Shimmer shows on what stands still or goes slowly. Beyond that every frame would be read between pixels again and soften the picture (a sixth of
+      // its fine detail at 40 pixels a frame), which looks like a trail.
+      rgb = mix(mine, held, keep * (1. - smoothstep(1., 6., length(v * vec2(size)))) / (1. + 1.5 * max(out1 - 1., 0.)));
     }
   }
   imageStore(next, q, vec4(widen(max(from(rgb), vec3(0.))), 1.));

@@ -9,8 +9,8 @@ layout(local_size_x = 64) in;
 layout(buffer_reference, std430) buffer Raw { uint v[]; };
 layout(buffer_reference, std430) buffer Params {
   Raw scene, record, noise, last, next, motion, depth, skin; // picture (4 binary16), network input, noise, last answer, this answer, guides, the skin mask's tokens: [2 averages of the score][colour]
-  int w, h, fieldW, fieldH, motionW, motionH, motionWide, depthW, depthH, depthInverted, history, reserved;
-  float scaleX, scaleY, keep, intensity; int style; float seed;
+  int w, h, fieldW, fieldH, motionW, motionH, motionWide, depthW, depthH, depthInverted, history, large;
+  float scaleX, scaleY, keep, intensity; int style; float gain;
   int cols, rows, skinMode, turn; float memory, skinDetail, skinColour, restDetail, restColour, pore, skinFrom; // the skin mask: tokens; 0 off, 1 on, 2 shown; which of the two averages is this frame's
 };
 layout(push_constant) uniform Push { Params p; Raw numbers, tiles; uint count, op; };
@@ -59,22 +59,20 @@ float uniformOf(uint v) { const uint t = pcg(v); return float(((t >> 30) ^ (t >>
 
 const vec3 kLuma = vec3(.2126, .7152, .0722);
 #include "nr_style_grade.glsl"
-float lift(ivec2 q, out vec3 base, out vec3 rgb) { // how much brighter the network made pixel q, in stops
-  const uint f = 4u * uint(q.y * p.fieldW + q.x); base = vec3(unpackHalf2x16(p.record.v[f]), unpackHalf2x16(p.record.v[f + 1u]).x); rgb = read3(p.next, q.y * p.w + q.x);
-  return log2((dot(rgb, kLuma) + 1. / 512.) / (dot(base, kLuma) + 1. / 512.));
-}
+// How much brighter the network made a pixel, in stops, and how bright the pixel was: op 2 leaves both in the record's last word, for the neighbours.
+uint lift(vec3 base, vec3 rgb) { const float was = dot(base, kLuma); return packHalf2x16(vec2(log2((dot(rgb, kLuma) + 1. / 512.) / (was + 1. / 512.)), log2(was + 1. / 64.))); }
 // Intensity and Style. Up to 1 Intensity is the library's own blend. Above it the extra strength follows the light the network gave the pixel's
 // surroundings, on surfaces of like brightness: raising each pixel's own ratio, as DLSSNR-AMD does, doubles what little noise there is in small
 // skin areas and at outlines, once per pass. The colour is kept: no channel is pushed past white.
 vec3 look(ivec2 q) {
-  const float I = p.intensity; vec3 base, rgb; const float own = lift(q, base, rgb);
+  const float I = p.intensity; const uint f = 4u * uint(q.y * p.fieldW + q.x); const vec3 base = vec3(unpackHalf2x16(p.record.v[f]), unpackHalf2x16(p.record.v[f + 1u]).x); vec3 rgb = read3(p.next, q.y * p.w + q.x);
   rgb = clamp(base + min(I, 1.) * (rgb - base), 0., 1.);
   if (I > 1.) {
-    const float mine = log2(dot(base, kLuma) + 1. / 64.); float sum = own, total = 1.; vec3 b, c;
+    const vec2 here = unpackHalf2x16(p.record.v[f + 3u]); const float own = here.x; float sum = own, total = 1.;
     for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
       if (x == 0 && y == 0) continue;
-      const float r = lift(clamp(q + 2 * ivec2(x, y), ivec2(0), ivec2(p.w, p.h) - 1), b, c), d = (log2(dot(b, kLuma) + 1. / 64.) - mine) * 1.5;
-      const float w = exp(-.25 * float(x * x + y * y) - d * d); sum += w * r; total += w;
+      const ivec2 k = clamp(q + 2 * ivec2(x, y), ivec2(0), ivec2(p.w, p.h) - 1); const vec2 there = unpackHalf2x16(p.record.v[4 * (k.y * p.fieldW + k.x) + 3]); const float d = (there.y - here.y) * 1.5;
+      const float w = exp(-.25 * float(x * x + y * y) - d * d); sum += w * there.x; total += w;
     }
     const float extra = clamp(own + (I - 1.) * sum / total, -1., 1.) - clamp(own, -1., 1.), top = max(rgb.r, max(rgb.g, rgb.b));
     rgb *= min(exp2(extra), max(1., 1. / max(top, 1e-6)));
@@ -87,11 +85,11 @@ vec3 look(ivec2 q) {
 vec3 perceptual(vec3 c) { return pow(clamp(finite(c), 0., 1.), vec3(1. / 2.2)); }
 float e4m3(uint b) { const uint e = b >> 3 & 15u, m = b & 7u; const float v = e == 0u ? float(m) * exp2(-9.) : float(8u + m) * exp2(float(e) - 10.); return (b & 128u) != 0u ? -v : v; }
 void token(uint n) {
-  const ivec2 t = ivec2(n % uint(p.cols), n / uint(p.cols)); const uint tile = tiles.v[t.y / 4 * (p.cols / 4) + t.x / 4]; float score = kSkinBias;
+  const ivec2 t = ivec2(n % uint(p.cols), n / uint(p.cols)); const uint tile = tiles.v[t.y / 4 * (p.cols / 4) + t.x / 4]; float score = p.large != 0 ? kSkinBiasA : kSkinBias;
   const uint row = uint(t.y % 4 * 4 + t.x % 4), g = row & 7u; // rows g and g + 8 of the tile share lanes 4g..4g+3
   for (uint c = 0u; c < 8u; ++c) for (uint l = 0u; l < 4u; ++l) for (uint k = 0u; k < 2u; ++k) {
     const uint u = numbers.v[tile * 1024u + c * 128u + (g * 4u + l) * 4u + k * 2u + (row >> 3)];
-    for (uint i = 0u; i < 4u; ++i) score += kSkin[c * 32u + (k * 2u + (i >> 1)) * 8u + l * 2u + (i & 1u)] * e4m3(u >> 8u * i & 255u);
+    for (uint i = 0u; i < 4u; ++i) { const uint n = c * 32u + (k * 2u + (i >> 1)) * 8u + l * 2u + (i & 1u); score += (p.large != 0 ? kSkinA[n] : kSkin[n]) * e4m3(u >> 8u * i & 255u); }
   }
   if (isnan(score) || isinf(score)) score = 0.;
   vec3 sum = vec3(0.); const ivec2 lo = t * 16, hi = min(lo + 16, ivec2(p.w, p.h)); const bool inside = all(lessThan(lo, ivec2(p.w, p.h)));
@@ -149,6 +147,10 @@ uint down2(vec2 v) { // to binary16, towards zero; v >= 0
   const uint u = packHalf2x16(v); const vec2 r = unpackHalf2x16(u); return u - (r.x > v.x ? 1u : 0u) - (r.y > v.y ? 0x10000u : 0u);
 }
 
+// Behind the picture in its buffer, a word for every 8x8 pixels: whether op 1 trusted one of them less than wholly.
+int mark(ivec2 q) { q = clamp(q, ivec2(0), ivec2(p.w, p.h) - 1) / 8; return 2 * p.w * p.h + q.y * (p.w / 8 + 1) + q.x; }
+uint trustAt(ivec2 q) { q = clamp(q, ivec2(0), ivec2(p.w, p.h) - 1); return p.record.v[4 * (q.y * p.fieldW + q.x) + 3] >> 8 & 255u; }
+
 void main() {
   const uint n = gl_GlobalInvocationID.x; if (n >= count) return;
   if (op == 0u) { // the noise of field pixel n: the same in every frame
@@ -170,22 +172,41 @@ void main() {
       }
       const vec2 v = vector(at); own = v == vector(uv);
       const vec2 from = (uv + v) * vec2(size); trust = any(lessThan(from, vec2(0.))) || any(greaterThan(from, vec2(size))) ? 0. : same(q, from);
-      before = lastAnswer(from);
+      // Its own last answer moves the network on, for some ten frames: what has just been uncovered shows a younger look than its surroundings, a trail.
+      // Told only a part of the change it made, it settles sooner and closer to its first answer.
+      before = mix(colour, lastAnswer(from), p.gain);
     }
+    if (trust < 1.) p.scene.v[mark(q)] = 1u;
     p.record.v[4u * n] = packHalf2x16(colour.rg); p.record.v[4u * n + 1u] = packHalf2x16(vec2(colour.b, before.r)); p.record.v[4u * n + 2u] = packHalf2x16(before.gb); p.record.v[4u * n + 3u] = (own ? 0u : 1u) | uint(trust * 255. + .5) << 8;
     return;
   }
   if (op == 4u) { // a pixel follows the least trusted one around it: rejected alone, thin lines of the old thing would be left between the others
-    const ivec2 q = ivec2(n % uint(p.fieldW), n / uint(p.fieldW)); uint least = 255u;
-    for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) { const ivec2 k = clamp(q + 2 * ivec2(x, y), ivec2(0), ivec2(p.fieldW, p.fieldH) - 1); least = min(least, p.record.v[4 * (k.y * p.fieldW + k.x) + 3] >> 8 & 255u); }
-    if (least == 255u) return; // what op 1 left: nothing above bit 15 means whole trust
-    const uint m = p.record.v[4u * n + 1u]; const float keep = float(least) / 255.; const vec3 colour = vec3(unpackHalf2x16(p.record.v[4u * n]), unpackHalf2x16(m).x);
-    const vec3 before = mix(colour, vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[4u * n + 2u])), keep);
-    p.record.v[4u * n + 1u] = packHalf2x16(vec2(colour.b, before.r)); p.record.v[4u * n + 2u] = packHalf2x16(before.gb); p.record.v[4u * n + 3u] |= (255u - least) << 16;
+    // In place of the last answer about something else, the network gets its likely last answer about this: the picture under the change it made to
+    // like surfaces near by. From the bare picture it would start over, and what a passing thing uncovers would take ten frames to look like the rest.
+    const ivec2 q = ivec2(n % uint(p.w), n / uint(p.w)); const uint f = 4u * uint(q.y * p.fieldW + q.x); uint least = 255u;
+    if ((p.scene.v[mark(q - 4)] | p.scene.v[mark(q + 4)] | p.scene.v[mark(q + ivec2(4, -4))] | p.scene.v[mark(q + ivec2(-4, 4))]) != 0u) for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) least = min(least, trustAt(q + 2 * ivec2(x, y)));
+    p.next.v[2u * n + 1u] = least; if (least == 255u) return;
+    const uint m = p.record.v[f + 1u]; const vec3 colour = vec3(unpackHalf2x16(p.record.v[f]), unpackHalf2x16(m).x), held = vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[f + 2u])), mine = log2(colour + 1. / 64.);
+    vec3 sum = vec3(0.); float total = .02; const float unit = float(p.h) / 1080.;
+    for (int k = 0; k < 5 && total < 5.; ++k) for (int i = 0; i < 12; ++i) { // near by first; what is farther counts for less
+      const float r = 10. * exp2(float(k) * .85) * unit, a = (float(i) + .5 * float(k & 1)) * .5235988; const ivec2 o = q + ivec2(round(r * vec2(cos(a), sin(a)))); if (any(lessThan(o, ivec2(0))) || any(greaterThanEqual(o, ivec2(p.w, p.h)))) continue;
+      if (trustAt(o) < 250u || trustAt(o + ivec2(4, 0)) < 250u || trustAt(o - ivec2(4, 0)) < 250u || trustAt(o + ivec2(0, 4)) < 250u || trustAt(o - ivec2(0, 4)) < 250u) continue;
+      const uint g = 4u * uint(o.y * p.fieldW + o.x), c = p.record.v[g + 1u]; const vec3 there = log2(vec3(unpackHalf2x16(p.record.v[g]), unpackHalf2x16(c).x) + 1. / 64.), was = log2(max(vec3(unpackHalf2x16(c).y, unpackHalf2x16(p.record.v[g + 2u])), 0.) + 1. / 64.);
+      const vec3 d = there - mine; const float w = exp(-.6 * dot(d, d)) / (1. + r * r / (1600. * unit * unit)); sum += w * (was - there); total += w;
+    }
+    const vec3 likely = clamp(exp2(mine + clamp(sum / total, -1.5, 1.5)) - 1. / 64., 0., 1.), before = mix(likely, held, float(least) / 255.);
+    p.next.v[2u * n] = packHalf2x16(before.rg); p.next.v[2u * n + 1u] = packHalf2x16(vec2(before.b, 0.)) << 16 | least;
+    return;
+  }
+  if (op == 7u) { // what op 4 found, into the network's input
+    const ivec2 size = ivec2(p.w, p.h); ivec2 q = ivec2(n % uint(p.fieldW), n / uint(p.fieldW)); q = clamp(mix(q, 2 * size - q - 2, greaterThanEqual(q, size)), ivec2(0), size - 1);
+    const uint i = 2u * uint(q.y * p.w + q.x), v = p.next.v[i + 1u], least = v & 255u; if (least == 255u) return;
+    const vec3 before = vec3(unpackHalf2x16(p.next.v[i]), unpackHalf2x16(v >> 16).x);
+    p.record.v[4u * n + 1u] = packHalf2x16(vec2(unpackHalf2x16(p.record.v[4u * n + 1u]).x, before.r)); p.record.v[4u * n + 2u] = packHalf2x16(before.gb); p.record.v[4u * n + 3u] |= (255u - least) << 16;
     return;
   }
   if (op == 3u) { // Intensity and Style for pixel n, from the answer op 2 kept
-    const ivec2 q = ivec2(n % uint(p.w), n / uint(p.w)); vec3 rgb = look(q); if (p.skinMode != 0) rgb = skinned(q, rgb);
+    const ivec2 q = ivec2(n % uint(p.w), n / uint(p.w)); vec3 rgb = p.intensity == 1. && p.style == 0 ? read3(p.next, q.y * p.w + q.x) : look(q); if (p.skinMode != 0) rgb = skinned(q, rgb);
     p.scene.v[2u * n] = packHalf2x16(rgb.rg); p.scene.v[2u * n + 1u] = (p.scene.v[2u * n + 1u] & 0xffff0000u) | packHalf2x16(vec2(rgb.b, 0.));
     return;
   }
@@ -201,9 +222,14 @@ void main() {
   vec3 rgb = clamp(sum.rgb * .25 + base, 0., 1.);
   if (p.history != 0) {
     const vec2 uv = (vec2(q) + .5) / vec2(p.w, p.h);
-    const vec3 before = (p.record.v[4 * f + 3] & 0xff0001u) == 0u ? vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[4 * f + 2])) : lastAnswer((uv + vector(uv)) * vec2(p.w, p.h));
-    rgb = clamp(mix(rgb, before, clamp(p.keep / (1. + exp(-sum.a)), 0., 1.) * (1. - float(p.record.v[4 * f + 3] >> 16) / 255.)), 0., 1.);
+    const uint flags = p.record.v[4 * f + 3]; const float trust = 1. - float(flags >> 16) / 255.;
+    if (trust > 0.) { // op 1 read the last answer already and gave the network `gain` of it: the rest is taken off again
+      const vec3 kept = vec3(unpackHalf2x16(m).y, unpackHalf2x16(p.record.v[4 * f + 2]));
+      const vec3 before = (flags & 0xff0001u) == 0u && p.gain > .25 ? (p.gain == 1. ? kept : base + (kept - base) / p.gain) : lastAnswer((uv + vector(uv)) * vec2(p.w, p.h));
+      rgb = mix(rgb, before, clamp(p.keep / (1. + exp(-sum.a)), 0., 1.) * trust);
+    }
+    rgb = clamp(rgb, 0., 1.);
   }
-  p.next.v[2 * i] = down2(rgb.rg); p.next.v[2 * i + 1] = down2(vec2(rgb.b, 0.)) | seen(base) << 16;
-  p.scene.v[2 * i] = packHalf2x16(rgb.rg); p.scene.v[2 * i + 1] = (p.scene.v[2 * i + 1] & 0xffff0000u) | packHalf2x16(vec2(rgb.b, 0.));
+  const uint rg = down2(rgb.rg), b = down2(vec2(rgb.b, 0.)); p.next.v[2 * i] = rg; p.next.v[2 * i + 1] = b | seen(base) << 16;
+  if (p.intensity > 1.) p.record.v[4 * f + 3] = lift(base, vec3(unpackHalf2x16(rg), unpackHalf2x16(b).x)); // op 3 writes the picture
 }

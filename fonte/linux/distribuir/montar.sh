@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# montar.sh <pasta nova>: monta a versão para distribuir, sem os arquivos da NVIDIA (data, plan, DLL, ptxas) e sem caminhos pessoais.
+# montar.sh <pasta nova>: monta a versão para distribuir, sem os arquivos da NVIDIA (data, data-a, plan, plan-a, DLL, ptxas) e sem caminhos pessoais.
 set -euo pipefail
 D=$(dirname "$(realpath "$0")"); F=$(realpath "$D/../.."); S=$(realpath -m "$1"); [[ ! -e $S ]] || { echo "$S já existe" >&2; exit 1; }
 mkdir -p "$S"/{f5/neural,rede,licencas,fonte/linux}
@@ -11,7 +11,7 @@ a, b, home = sys.argv[1:]; old = home.encode(); s = open(a, 'rb').read()
 open(b, 'wb').write(s.replace(old, b'/f5' + b'/' * (len(old) - 3)))  # same length: nothing moves
 P
 chmod 755 "$S/f5/libf5.so"; (cd "$S/f5"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-cp -- "$D"/rede/* "$F"/linux/model/{manifest.py,net_plan.h} "$S/rede/"; (cd "$F/f5/neural"; sha256sum data plan) > "$S/rede/rede.sha256"
+cp -- "$D"/rede/* "$F"/linux/model/{manifest.py,net_plan.h,nets.py} "$S/rede/"; (cd "$F/f5/neural"; sha256sum data data-a plan plan-a) > "$S/rede/rede.sha256"
 cp -- "$F/f5/LICENSE" "$S/licencas/GPL-3.0.txt"; cp -- "$F/linux/model/LICENCAS-MIT.txt" "$S/licencas/"; cp -r -- "$F/upstream/f5/Licenses" "$S/licencas/F5"
 # Fonte correspondente: as mudanças no F5 e a parte Linux
 git -C "$F/upstream/f5" diff --full-index 48a5c9e > "$S/fonte/f5-linux.patch"
@@ -25,8 +25,8 @@ for d, _, names in os.walk(root):
         if home.encode() in s: open(p, 'wb').write(s.replace(home.encode(), os.path.relpath(os.path.dirname(root), d).encode()))
 P
 cat > "$S/fonte/README.md" <<'T'
-Source of `f5/libf5.so`, for anyone who wants to rebuild it. In a work folder: `linux/` from here; F5 at revision 48a5c9ef, with `f5-linux.patch` applied, in `upstream/f5/`; `motor/data` and `modelo/CC_SMALL_FP8.bin` generated from your DLL (see `../rede/gerar.sh`); and `ptxas` from NVIDIA's CUDA in `ferramentas/`. Then run `linux/pacote.sh`. The PengVIn patch is in `../patch/`.
+Source of `f5/libf5.so`, for anyone who wants to rebuild it. In a work folder: `linux/` from here; F5 at revision 48a5c9ef, with `f5-linux.patch` applied, in `upstream/f5/`; `motor/data`, `motor/data-a`, `modelo/CC_SMALL_FP8.bin` and `modelo/CC_SILVER_AARDWOLD.bin` generated from your DLL (see `../rede/gerar.sh`); and `ptxas` from NVIDIA's CUDA in `ferramentas/`. Then run `linux/pacote.sh`. The PengVIn patch is in `../patch/`.
 T
 ! grep -rlaE "$USER|$HOME" "$S" || { echo 'há dados pessoais nos arquivos acima' >&2; exit 1; }
-! find "$S" \( -name data -o -name plan -path '*neural*' -o -iname '*.dll' -o -name 'ptxas*' -o -name '*.bin' \) | grep . || { echo 'há arquivos da NVIDIA acima' >&2; exit 1; }
+! find "$S" \( -name data -o -name data-a -o \( -name plan -o -name plan-a \) -path '*neural*' -o -iname '*.dll' -o -name 'ptxas*' -o -name '*.bin' \) | grep . || { echo 'há arquivos da NVIDIA acima' >&2; exit 1; }
 du -sh "$S"

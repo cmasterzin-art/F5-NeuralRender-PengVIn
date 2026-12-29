@@ -15,6 +15,16 @@ typedef struct F5Seam
     uint32_t reset, reconstruction, writesWithoutFormat;
     char gpuName[256]; uint32_t vendorId, deviceId; uint64_t vram;
 } F5Seam;
+// An AMD card: the network is DLSSNR-AMD's, which the host installed, and F5 always runs on the finished picture. Called once the library is
+// open (no device yet) and again before the first picture of each device.
+typedef struct F5AmdHost
+{
+    uint32_t size, family;
+    VkInstance instance; VkPhysicalDevice gpu; VkDevice device; VkQueue queue;
+    const void* queueContext; void* (*lock)(const void*); void (*unlock)(void*); // around a submission to the queue
+    const char *library, *root; // the adapter and its folder
+    int32_t network[2], layers[2]; // for Preset A and for Preset B: as the adapter numbers them, -1 where it is not installed
+} F5AmdHost;
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -27,6 +37,7 @@ int pengvin_f5_enabled_v1(void);
 int pengvin_f5_finished_v1(void);
 // The folder of the neural provider's files, before the first call above.
 void pengvin_f5_model_root_v1(const char* folder);
+void pengvin_f5_amd_v1(const F5AmdHost* host);
 // Device about to go away, idle.
 void pengvin_f5_device_gone_v1(VkDevice device);
 #ifdef __cplusplus

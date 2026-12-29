@@ -59,7 +59,7 @@ bool F5Steady::Run(const F5Seam& s, float keep)
     if (keep <= 0) { g.filled = false; return false; }
     if (g.failed || !s.motion.view || !s.depth.view) return false;
     if ((!g.d && !Make(s)) || !Hold(s)) { LOG_ERROR("stability is off for this session"); g.failed = true; return false; }
-    const auto now = std::chrono::steady_clock::now(); const bool fresh = !g.filled || s.reset || now - g.at > std::chrono::milliseconds(300); g.at = now;
+    const auto now = std::chrono::steady_clock::now(); const bool still = !s.motionScale[0] && !s.motionScale[1], fresh = !g.filled || s.reset || still || now - g.at > std::chrono::milliseconds(300); g.at = now; // still: the host had no vectors for this picture and says so with a scale of zero
     const auto &last = g.held[g.turn & 1], &next = g.held[~g.turn & 1]; const VkDescriptorSet set = g.set[g.turn++ % kSets];
     constexpr auto general = VK_IMAGE_LAYOUT_GENERAL, read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     auto turn = [&](VkImage i, VkImageLayout from, VkImageLayout to)

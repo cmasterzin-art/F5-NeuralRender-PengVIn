@@ -241,7 +241,8 @@ preparar_fonte com
 # PengVIn only turns F5 on if it finds every network file it lists.
 modelo=$(sed -n 's/^const MODEL: .* = \[\(.*\)\];$/\1/p' "$S/crates/pengvin-vk/src/vk/f5.rs" | tr -d '",')
 [[ -n $modelo ]] || falha 'The F5 patch does not list the network files.'
-for arquivo in $modelo; do [[ -f $F/f5/neural/$arquivo ]] || falha "PengVIn expects the network file $arquivo, which is not in the F5 package."; done
+# On AMD ($F/amd, made by install.sh) the network is DLSSNR-AMD's, which PengVIn installs itself.
+[[ -e $F/amd ]] || for arquivo in $modelo; do [[ -f $F/f5/neural/$arquivo ]] || falha "PengVIn expects the network file $arquivo, which is not in the F5 package."; done
 compilar
 tem_f5 "$novo" || falha 'The built executable does not contain F5.'
 ressalva=''

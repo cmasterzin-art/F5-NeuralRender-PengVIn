@@ -27,6 +27,7 @@ O PengVIn foi atualizado. Rode f5-pengvin no terminal para reaplicar o F5. => Pe
 'Reaplicar agora' => 'Reapply now'
 'Abrir a versão anterior' => 'Open the previous version'
 'Cancelar' => 'Cancel'
+# Na AMD ($F/amd, criado pelo install.sh) a rede é a do DLSSNR-AMD, que o próprio PengVIn instala. => # On AMD ($F/amd, made by install.sh) the network is DLSSNR-AMD's, which PengVIn installs itself.
 # O menu do KDE pode guardar o comando anterior do atalho, que não passa pela conferência de versão. => # KDE's menu may hold the shortcut's previous command, which skips the version check.
 O PengVIn ou o F5 foi atualizado, e o F5 precisa ser reaplicado. => PengVIn or F5 was updated, so F5 has to be reapplied.
 Leva alguns minutos. Suas opções e seus mods ficam como estão. => This takes a few minutes. Your settings and mods stay as they are.

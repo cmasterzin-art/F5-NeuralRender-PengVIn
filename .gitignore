@@ -1,7 +1,9 @@
 # Arquivos da NVIDIA: nunca vão para o repositório
 *.dll
 /f5/neural/data
+/f5/neural/data-a
 /f5/neural/plan
+/f5/neural/plan-a
 *.bin
 ptxas
 /build/

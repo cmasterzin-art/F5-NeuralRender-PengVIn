@@ -9,6 +9,7 @@
 #include <misc/DeferredRelease.h>
 #include <dlssnr/DlssNrFeature_Vk.h>
 #include <dlssnr/DlssNr_VkExtensions.h>
+#include "f5_amd.h"
 #include "f5_host.h"
 #include "f5_model.h"
 #include "f5_seam.h"
@@ -26,11 +27,12 @@ std::mutex g_lock; VkDevice g_seen;
 // The host's own DLSS as the menu's running upscaler: read only, F5 neither makes nor replaces it.
 struct HostFeature final : IFeature
 {
-    bool rr; HostFeature(NVSDK_NGX_Parameter* p, bool r) : IFeature(GetNextHandleId(), p), rr(r) { SetCustomName(r ? "PengVIn DLSS RR" : "PengVIn DLSS"); }
+    bool rr; HostFeature(NVSDK_NGX_Parameter* p, bool r) : IFeature(GetNextHandleId(), p), rr(r) { SetCustomName(F5Amd::On() ? "PengVIn upscaler" : r ? "PengVIn DLSS RR" : "PengVIn DLSS"); }
     bool IsWithDx12() override { return false; }
     feature_version Version() override { return {}; } // the host does not say
-    Upscaler GetUpscalerType() const override { return rr ? Upscaler::DLSSD : Upscaler::DLSS; }
+    Upscaler GetUpscalerType() const override { return F5Amd::On() ? Upscaler::FFX : rr ? Upscaler::DLSSD : Upscaler::DLSS; }
     API Api() const override { return API::Vulkan; }
+    bool AutoExposure() override { return true; } // the host always makes its DLSS so (pengvin-gpu, external/dlss/ngx.rs, flags)
     void Sharpened(float v) { _sharpness = v; } // what the menu shows as the current one
     void Follow(NVSDK_NGX_Parameter* p, const F5Seam& s)
     {
@@ -99,9 +101,9 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
         const bool rr = lastRr; // the present does not know which DLSS made its picture
         // One of each for the process: the menu's thread keeps the pointer.
         static HostFeature* features[2] {}; auto*& feature = features[rr]; if (!feature) feature = new HostFeature(params, rr);
-        if (!s->before) { feature->Follow(params, *s); state.currentFeature = feature; state.nvngxExists = true; }
+        if (!s->before || (s->before == 2 && F5Amd::On())) { feature->Follow(params, *s); state.currentFeature = feature; state.nvngxExists = true; }
         static bool ranBefore = false;
-        if (s->before == 2) { ranBefore = false; const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); const bool calm = F5Steady::Run(*s, changed ? cfg->DlssNrStability.value_or_default() : 0.f); return Sharpen(*s, features[rr]) || changed || calm; }
+        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); const bool calm = F5Steady::Run(*s, changed ? cfg->DlssNrStability.value_or_default() : 0.f); return Sharpen(*s, features[rr]) || changed || calm; }
         if (cfg->DlssNrEnabled.value_or_default() && cfg->DlssNrFinishedPicture.value_or_default()) return 0; // its turn is at the present
         if (s->before)
         {
@@ -120,20 +122,23 @@ extern "C" __attribute__((visibility("default"))) void pengvin_f5_device_gone_v1
 }
 extern "C" __attribute__((visibility("default"))) int pengvin_f5_enabled_v1(void)
 {
+    if (F5Amd::On()) return 0;
     auto& c = *Config::Instance(); return c.DlssNrEnabled.value_or_default() && !c.DlssNrFinishedPicture.value_or_default() && !c.DlssNrDeferredDlss.value_or_default();
 }
 extern "C" __attribute__((visibility("default"))) int pengvin_f5_finished_v1(void)
 {
-    auto& c = *Config::Instance(); return c.DlssNrEnabled.value_or_default() && c.DlssNrFinishedPicture.value_or_default();
+    auto& c = *Config::Instance(); if (F5Amd::On() && !c.DlssNrFinishedPicture.value_or_default()) c.DlssNrFinishedPicture.set_volatile_value(true); // the only place there
+    return c.DlssNrEnabled.value_or_default() && c.DlssNrFinishedPicture.value_or_default();
 }
 namespace DlssNr
 {
 std::string FinishedPictureStatus()
 {
     if (FailureReasonVk()[0]) return std::string("Off for this session: ") + FailureReasonVk() + ".";
+    if (const std::string amd = F5Amd::On() ? F5Amd::Status() : std::string(); !amd.empty()) return amd;
     if (FinishedRanVk()) return "Running on the finished picture, before frame generation. The game's own interface is left as it is.";
     if (!F5Host::Called()) return F5Host::NotCalled;
-    return "Waiting for a picture with the game's depth and motion (needs DLSS on and an SDR or HDR10 screen).";
+    return "Waiting for a picture with the game's depth and motion (needs an upscaler on and an SDR or HDR10 screen).";
 }
 }
 extern "C" __attribute__((visibility("default"))) void pengvin_f5_model_root_v1(const char* folder) { F5Host::SetModelRoot(folder); }

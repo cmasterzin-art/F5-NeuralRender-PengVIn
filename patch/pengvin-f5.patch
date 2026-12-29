@@ -147,7 +147,7 @@ index ebc8c529beeed0016cf2909763f462e9583eb199..66e5c689721fe7d7ff0b81742cadf311
          }
          let section = unsafe { open_section(base, items, H_SECTION + index as u32, order) };
 diff --git a/apps/pengvin/src/settings.rs b/apps/pengvin/src/settings.rs
-index 7b54c351a3f1032d76e2d3a9526720989ca09693..5f4b68179ccb4c99b1a689c314681f6101bf7b86 100644
+index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5f026c8ec 100644
 --- a/apps/pengvin/src/settings.rs
 +++ b/apps/pengvin/src/settings.rs
 @@ -3084,7 +3084,7 @@ pub(crate) fn switched(settings: &Settings, driver: &crate::run::driver::Driver,
@@ -169,13 +169,14 @@ index 7b54c351a3f1032d76e2d3a9526720989ca09693..5f4b68179ccb4c99b1a689c314681f61
      let dlss = (s.display.upscaler == Upscaler::Dlss || s.live_upscaling()).then(|| driver.dlss_files(&s, &gpus));
      let gpu = gpu_settings(&s, decided, &driver, dlss.as_ref());
      let (mut runtime, title, fly) = session_settings(&s);
-@@ -3129,6 +3132,10 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
+@@ -3129,6 +3132,11 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
          s.display.neural_layers as i32,
          s.display.neural_controls(),
      );
 +    pengvin_gpu::vk::f5::configure(
 +        s.display.neural_rendering,
 +        driver.mesa(&s) == Some(pengvin_core::mesa::Driver::Nvk),
++        driver.mesa(&s) == Some(pengvin_core::mesa::Driver::Radv),
 +    );
      pengvin_hle::settings::install(pengvin_hle::settings::Settings {
          skip_bink: s.title.skip_bink,
@@ -294,7 +295,7 @@ index 2564a90a04db798e6c89754e79e03d4875aa8344..89dadcb0e8efdf7f7c419c5c646fed61
          return;
      }
 diff --git a/crates/pengvin-vk/src/vk/context.rs b/crates/pengvin-vk/src/vk/context.rs
-index c971fe1b4bda76170f46536137b34c27ccba9dc6..d146eb2793999b31ca47758a5540c5671e3d904d 100644
+index c971fe1b4bda76170f46536137b34c27ccba9dc6..367942901cc4845c43584e34863979311d6e0e38 100644
 --- a/crates/pengvin-vk/src/vk/context.rs
 +++ b/crates/pengvin-vk/src/vk/context.rs
 @@ -145,6 +145,8 @@ pub struct VkExtensions {
@@ -312,7 +313,7 @@ index c971fe1b4bda76170f46536137b34c27ccba9dc6..d146eb2793999b31ca47758a5540c567
  
 +        let f5 = super::f5::configured() && driver_id == VK_DRIVER_ID_MESA_NVK && super::f5::card(props.vendor_id, props.device_id)
 +            && super::dlssg::EXTENSIONS.iter().all(|name| avail_dev_exts.contains_key(name.to_str().unwrap_or_default()));
-+        exts.f5 = f5;
++        exts.f5 = f5 || super::f5::amd() && exts.dlssnr;
          let base_device_count = enabled_dev_exts.len();
          let ngx = ngx.filter(|sr| sr.driver_id() == driver_id)
              .and_then(|sr| sr.device(instance, physical_device, (&device_name, &device_id.device_uuid), &avail_dev_exts, &enabled_dev_exts));
@@ -554,7 +555,7 @@ index f29afc68a0f3c23ba48b69a3c47cab1f2cd46642..44dc55ff9da6bdf56ee9e60969b912d0
      })
  }
 diff --git a/crates/pengvin-vk/src/vk/dlssnr.rs b/crates/pengvin-vk/src/vk/dlssnr.rs
-index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc2fca4cdb 100644
+index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..aeed54173b92b7e2507bbbda46214bb7e8c3b543 100644
 --- a/crates/pengvin-vk/src/vk/dlssnr.rs
 +++ b/crates/pengvin-vk/src/vk/dlssnr.rs
 @@ -16,7 +16,7 @@ use super::context::VkQueueHandle;
@@ -566,7 +567,44 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
  
  const LIBRARY: &str = "libpengvin-dlssnr.so";
  /// RDNA 3 has its own shaders and weight layout. Older builds of PengVIn do not load this name.
-@@ -318,11 +318,14 @@ pub fn requested() -> bool {
+@@ -290,6 +290,36 @@ pub fn configured_for(rdna3: bool) -> bool {
+         .is_some_and(|install| install.rdna3 == rdna3)
+ }
+ 
++/// One of the two networks as the adapter numbers it, with the level the player chose or the nearest that it has.
++pub(super) struct Preset {
++    pub network: i32,
++    pub layers: i32,
++    /// For a device without `VK_KHR_pipeline_binary`.
++    pub plain_layers: i32,
++}
++
++pub(super) struct Networks {
++    pub library: PathBuf,
++    pub root: PathBuf,
++    /// Silver, NVIDIA's Preset A, and Small, its Preset B.
++    pub presets: [Option<Preset>; 2],
++}
++
++/// What F5 runs of this installation. It needs the exports that take the title's motion vectors.
++pub(super) fn networks() -> Option<Networks> {
++    let install = INSTALLATION.get().filter(|install| install.adjustable)?;
++    let presets = [[Model::Silver, Model::SilverOptimized], [Model::Small, Model::SmallOptimized]].map(|[full, optimized]| {
++        let order = if install.model.optimized() { [optimized, full] } else { [full, optimized] };
++        order.into_iter().find(|&model| install.models.has(model)).map(|model| {
++            let layers = install.models.closest_level(model, install.layers);
++            let (plain, _) = model.levels();
++            let plain_layers = if plain.contains(&layers) { layers } else { *plain.last().unwrap_or(&0) };
++            Preset { network: model.network(), layers, plain_layers }
++        })
++    });
++    Some(Networks { library: install.root.join(library(install.rdna3)), root: install.root.clone(), presets })
++}
++
+ pub fn adjustable() -> bool {
+     INSTALLATION.get().is_some_and(|install| install.adjustable)
+ }
+@@ -318,11 +348,14 @@ pub fn requested() -> bool {
      ENABLED.load(Ordering::Acquire)
  }
  
@@ -581,7 +619,34 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
      enabled() && TAKES_MOTION.load(Ordering::Acquire)
  }
  
-@@ -525,10 +528,23 @@ pub(super) struct Session {
+@@ -336,8 +369,8 @@ pub(crate) fn supports_surface(format: VkSurfaceFormatKHR, usage: VkFlags) -> bo
+     usage & transfer == transfer && (sdr || super::hdr_surface::hdr10_format(&[format]).is_some())
+ }
+ 
+-type LockQueue = unsafe extern "C" fn(*const c_void) -> *mut c_void;
+-type UnlockQueue = unsafe extern "C" fn(*mut c_void);
++pub(super) type LockQueue = unsafe extern "C" fn(*const c_void) -> *mut c_void;
++pub(super) type UnlockQueue = unsafe extern "C" fn(*mut c_void);
+ 
+ type Create = unsafe extern "C" fn(
+     VkInstance,
+@@ -475,13 +508,13 @@ fn message(error: &[c_char; 512]) -> String {
+         .into_owned()
+ }
+ 
+-unsafe extern "C" fn lock_queue(queue: *const c_void) -> *mut c_void {
++pub(super) unsafe extern "C" fn lock_queue(queue: *const c_void) -> *mut c_void {
+     // SAFETY: this points to the global Vulkan context's graphics queue.
+     let queue = unsafe { &*queue.cast::<VkQueueHandle>() };
+     Box::into_raw(Box::new(queue.lock())).cast()
+ }
+ 
+-unsafe extern "C" fn unlock_queue(guard: *mut c_void) {
++pub(super) unsafe extern "C" fn unlock_queue(guard: *mut c_void) {
+     // SAFETY: the upstream constructor pairs these callbacks on its build thread.
+     drop(unsafe { Box::from_raw(guard.cast::<MutexGuard<'_, VkQueue>>()) });
+ }
+@@ -525,10 +558,23 @@ pub(super) struct Session {
      extent: VkExtent2D,
      format: VkFormat,
      runtime: Option<Runtime>,
@@ -605,7 +670,7 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
      pub(super) fn for_surface(
          ctx: &VkContext,
          format: VkSurfaceFormatKHR,
-@@ -536,12 +552,13 @@ impl Session {
+@@ -536,12 +582,13 @@ impl Session {
          extent: VkExtent2D,
      ) -> Option<Self> {
          let supported = supports_surface(format, usage);
@@ -622,7 +687,7 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
                  );
              }
              return None;
-@@ -550,6 +567,7 @@ impl Session {
+@@ -550,6 +597,7 @@ impl Session {
              extent,
              format: format.format,
              runtime: None,
@@ -630,7 +695,7 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
              failed: false,
          })
      }
-@@ -562,9 +580,19 @@ impl Session {
+@@ -562,9 +610,19 @@ impl Session {
          if self.failed {
              return false;
          }
@@ -651,7 +716,7 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
          if let Some(worker) = &build.worker {
              if !worker.is_finished() {
                  return false;
-@@ -603,6 +631,10 @@ impl Session {
+@@ -603,6 +661,10 @@ impl Session {
          frame: u64,
          motion: Option<&TitleMotion>,
      ) {
@@ -662,7 +727,7 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
          if let Some(runtime) = &mut self.runtime
              && let Err(why) = runtime.record(cmd, image, frame, motion)
          {
-@@ -613,6 +645,9 @@ impl Session {
+@@ -613,6 +675,9 @@ impl Session {
      }
  
      pub(super) fn pause(&mut self) {
@@ -674,17 +739,17 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..a4f96b22d948305b0adba0e01eee9fdc
          }
 diff --git a/crates/pengvin-vk/src/vk/f5.rs b/crates/pengvin-vk/src/vk/f5.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e15f965a4c
+index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf1a8e235a
 --- /dev/null
 +++ b/crates/pengvin-vk/src/vk/f5.rs
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,407 @@
 +//! JanBlade's F5, built for Linux as `runtime/libf5.so`. It owns its settings, menu, passes and resources; the host
 +//! hands it the upscaler's images, where the NGX hooks do on Windows. The C side is `linux/f5_seam.h`.
 +use std::ffi::{CString, c_char, c_void};
 +use std::os::unix::ffi::OsStrExt;
 +use std::path::PathBuf;
 +use std::sync::OnceLock;
-+use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 +
 +use std::time::{Duration, Instant};
 +
@@ -741,6 +806,28 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +    assert!(offset_of!(Seam, create_flags) == 176 && offset_of!(Seam, vendor) == 448);
 +};
 +
++/// What F5 needs to run DLSSNR-AMD's network itself, on the cards its own kernels are not for.
++#[repr(C)]
++struct AmdHost {
++    size: u32,
++    family: u32,
++    instance: VkInstance,
++    gpu: VkPhysicalDevice,
++    device: VkDevice,
++    queue: VkQueue,
++    queue_context: *const c_void,
++    lock: super::dlssnr::LockQueue,
++    unlock: super::dlssnr::UnlockQueue,
++    library: *const c_char,
++    root: *const c_char,
++    /// For Preset A and for Preset B.
++    network: [i32; 2],
++    layers: [i32; 2],
++}
++
++// `static_assert`ed to the same numbers in `linux/f5_amd.cpp`.
++const _: () = assert!(size_of::<AmdHost>() == 96);
++
 +/// One upscale of the title.
 +pub struct Upscale {
 +    /// Ahead of the upscaler `colour` is its input, in SHADER_READ_ONLY_OPTIMAL; after it, its output, in GENERAL.
@@ -764,14 +851,19 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +    enabled: unsafe extern "C" fn() -> i32,
 +    finished: unsafe extern "C" fn() -> i32,
 +    gone: unsafe extern "C" fn(VkDevice),
++    amd: Option<unsafe extern "C" fn(*const AmdHost)>,
 +}
 +
 +static WANTED: AtomicBool = AtomicBool::new(false);
++/// The network is DLSSNR-AMD's, and F5 always runs on the finished picture.
++static AMD: AtomicBool = AtomicBool::new(false);
++/// The device F5 was last given DLSSNR-AMD's surroundings for.
++static TOLD: AtomicU64 = AtomicU64::new(0);
 +static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
 +
 +fn root() -> Option<PathBuf> {
 +    let path = std::env::current_exe().ok()?.parent()?.join("runtime");
-+    (path.join("libf5.so").is_file() && MODEL.iter().all(|file| path.join("neural").join(file).is_file())).then_some(path)
++    path.join("libf5.so").is_file().then_some(path)
 +}
 +
 +/// The cards the neural provider has kernels for: GeForce RTX 40 (AD10x) and RTX 50 (GB20x), by PCI device number.
@@ -779,15 +871,28 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +    vendor == 0x10de && matches!(device, 0x2680..=0x28ff | 0x2b80..=0x2dff | 0x2f00..=0x2f7f)
 +}
 +
++/// For NVIDIA's cards, with the network made from the player's own DLL.
 +pub fn installed() -> bool {
-+    root().is_some()
++    root().is_some_and(|path| MODEL.iter().all(|file| path.join("neural").join(file).is_file()))
 +}
 +
-+/// `enabled`: the launcher's switch, ahead of F5's own.
-+pub fn configure(enabled: bool, nvk: bool) {
++/// `enabled`: the launcher's switch, ahead of F5's own. `radv`: the title runs on Mesa's driver for AMD, where F5 takes
++/// the network from DLSSNR-AMD, configured before this.
++pub fn configure(enabled: bool, nvk: bool, radv: bool) {
++    if radv {
++        let ready = enabled && root().is_some() && super::dlssnr::networks().is_some();
++        AMD.store(ready, Ordering::Release);
++        WANTED.store(ready, Ordering::Release);
++        return;
++    }
 +    let installed = installed();
 +    if enabled && nvk && !installed { tracing::warn!(files = ?MODEL, "F5 is off: runtime/libf5.so or a file of runtime/neural is missing"); }
 +    WANTED.store(enabled && nvk && installed, Ordering::Release);
++}
++
++/// F5 runs DLSSNR-AMD's network, on a device made for it.
++pub(super) fn amd() -> bool {
++    AMD.load(Ordering::Acquire)
 +}
 +
 +/// F5 takes the place of DLSSNR-AMD in this process.
@@ -812,6 +917,12 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +            if at.is_null() { Err(error()) } else { Ok(at) }
 +        };
 +        // SAFETY: `linux/f5_seam.h` declares these signatures.
++        let amd = if AMD.load(Ordering::Acquire) {
++            Some(unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const AmdHost)>(symbol(c"pengvin_f5_amd_v1")?) })
++        } else {
++            None
++        };
++        // SAFETY: as above.
 +        unsafe {
 +            let model = std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char)>(symbol(c"pengvin_f5_model_root_v1")?);
 +            model(name(root.join("neural"))?.as_ptr());
@@ -820,13 +931,46 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +                enabled: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(symbol(c"pengvin_f5_enabled_v1")?),
 +                finished: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(symbol(c"pengvin_f5_finished_v1")?),
 +                gone: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(VkDevice)>(symbol(c"pengvin_f5_device_gone_v1")?),
++                amd,
 +            })
 +        }
 +    };
 +    if !configured() { return None; }
 +    LIBRARY.get_or_init(|| {
-+        open().inspect(|_| tracing::info!("F5: loaded")).inspect_err(|why| tracing::warn!(%why, "F5 could not be loaded")).ok()
++        open().inspect(|f5| {
++            tell(f5, None);
++            tracing::info!(amd = f5.amd.is_some(), "F5: loaded");
++        }).inspect_err(|why| tracing::warn!(%why, "F5 could not be loaded")).ok()
 +    }).as_ref()
++}
++
++/// Gives F5 the adapter of DLSSNR-AMD, and the device once there is one.
++fn tell(f5: &Library, ctx: Option<&VkContext>) {
++    let (Some(amd), Some(networks)) = (f5.amd, super::dlssnr::networks()) else { return };
++    let name = |path: PathBuf| CString::new(path.as_os_str().as_bytes()).unwrap_or_default();
++    let (library, root) = (name(networks.library), name(networks.root));
++    let binaries = ctx.is_some_and(|ctx| ctx.extensions.pipeline_binary);
++    let picked = networks.presets.map(|preset| preset.map_or((-1, 0), |preset| {
++        (preset.network, if binaries { preset.layers } else { preset.plain_layers })
++    }));
++    let queue = ctx.map(VkContext::graphics_queue);
++    let host = AmdHost {
++        size: size_of::<AmdHost>() as u32,
++        family: queue.map_or(0, |queue| queue.family()),
++        instance: ctx.map_or_else(VkInstance::default, |ctx| ctx.instance),
++        gpu: ctx.map_or_else(VkPhysicalDevice::default, |ctx| ctx.physical_device),
++        device: ctx.map_or_else(VkDevice::default, |ctx| ctx.device),
++        queue: queue.map_or_else(VkQueue::default, |queue| *queue.lock()),
++        queue_context: queue.map_or(std::ptr::null(), |queue| std::ptr::from_ref(queue).cast()),
++        lock: super::dlssnr::lock_queue,
++        unlock: super::dlssnr::unlock_queue,
++        library: library.as_ptr(),
++        root: root.as_ptr(),
++        network: picked.map(|(network, _)| network),
++        layers: picked.map(|(_, layers)| layers),
++    };
++    // SAFETY: F5 copies the strings; the context and its queue live as long as the device F5 is told of.
++    unsafe { amd(&host) };
 +}
 +
 +/// F5's own switch. When it is off it leaves every image alone, but still wants its calls to let the model go.
@@ -836,10 +980,11 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +}
 +
 +/// F5's "Finished Picture": its network runs on the composed scene at the present, not at the upscaler.
-+/// The upscaler's first call loads the library.
++/// The upscaler's first call loads the library; on AMD, where no upscaler calls F5, this does.
 +pub(super) fn finished() -> bool {
++    let f5 = if AMD.load(Ordering::Acquire) { library() } else { LIBRARY.get().and_then(Option::as_ref) };
 +    // SAFETY: only reads F5's settings.
-+    configured() && LIBRARY.get().and_then(Option::as_ref).is_some_and(|f5| unsafe { (f5.finished)() } != 0)
++    configured() && f5.is_some_and(|f5| unsafe { (f5.finished)() } != 0)
 +}
 +
 +/// Records F5 for one upscale. The picture for the upscaler, in SHADER_READ_ONLY_OPTIMAL, if it runs ahead of it.
@@ -855,6 +1000,9 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +/// `turn` is the C side's `before`.
 +unsafe fn call(ctx: &VkContext, cmd: VkCommandBuffer, u: &Upscale, turn: u32, replaced: &mut Image) -> bool {
 +    let Some(f5) = library().filter(|_| ctx.extensions.f5) else { return false };
++    if f5.amd.is_some() && TOLD.swap(ctx.device as u64, Ordering::AcqRel) != ctx.device as u64 {
++        tell(f5, Some(ctx));
++    }
 +    let mut gpu_name = [0; 256];
 +    let name = ctx.device_name.as_bytes();
 +    let held = name.len().min(255);
@@ -999,6 +1147,7 @@ index 0000000000000000000000000000000000000000..3918de0d9bacf77a7e7e5c2cf71263e1
 +    if let Some(Some(f5)) = LIBRARY.get() {
 +        // SAFETY: the device is idle and still valid.
 +        unsafe { (f5.gone)(device) };
++        TOLD.store(0, Ordering::Release);
 +    }
 +}
 diff --git a/crates/pengvin-vk/src/vk/mod.rs b/crates/pengvin-vk/src/vk/mod.rs

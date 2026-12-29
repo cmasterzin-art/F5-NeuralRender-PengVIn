@@ -6,8 +6,9 @@ A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR
 
 ## What you need
 
-- **A GeForce RTX 40 or RTX 50 card.** Only the RTX 5070 has been tested. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20, RTX 30 and AMD are not supported.
-- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version builds on PengVIn `ea4357c8` and `8462b442`; on another one, the installer tells you if it doesn't fit.
+- **A GeForce RTX 40 or RTX 50 card.** Only the RTX 5070 has been tested. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20 and RTX 30 are not supported.
+- **Or a Radeon RX 7000 or RX 9000 card, as a first test.** See [AMD](#amd-first-test) below: the steps are different.
+- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version was built and tested on PengVIn `8462b442`; on another one, the installer tells you if it doesn't fit.
 - An up-to-date Linux (glibc 2.43 or newer), with `git`, `cargo`, `cc`, `glslangValidator`, `python3` and `numpy`.
 - **Your own copy of `nvngx_dlssnr.dll`, version 310.9.16.** It is not included because it belongs to NVIDIA and can't be redistributed. The installer checks the version.
 
@@ -22,7 +23,27 @@ bash install.sh
 
 It generates the network from the DLL, tests it on your GPU and builds PengVIn with F5. The build took about 6 minutes on a Ryzen 5 5500, and can take longer the first time. After that you can delete the folder.
 
-Updating from an older version of this mod? Do the same with the new ZIP. Your settings are kept, and you don't need the DLL again.
+Updating from an older version of this mod? Do the same with the new ZIP. Your settings are kept. Coming from 0.4 or older, put the DLL in the folder one more time, because Preset A's network has to be generated from it.
+
+## AMD (first test)
+
+**Nobody has run this on a real AMD card yet.** The code was only checked with AMD's Mesa driver simulating an RX 7600, RX 7900 XTX and RX 9070 XT, which runs no graphics, so expect problems and save your work first.
+
+On AMD, F5's menu and passes run around the network of [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), by mochizuki0323, which PengVIn itself installs.
+
+1. In the official PengVIn, open **Graphics Components** and install **Patched RADV** and **Neural rendering (DLSSNR-AMD)**. If it asks for your `nvngx_dlssnr.dll`, that is where it goes; the F5 folder does not need it. Turn on an upscaler too.
+2. Check that PengVIn's own Neural rendering works in the game. If it doesn't, F5 won't either.
+3. Close everything and run `bash install.sh` in the F5 folder.
+4. Open **PengVIn with F5** and leave **Neural Rendering** on in the launcher: on AMD that switch still matters. In game, **Insert** opens the F5 menu.
+
+What differs from NVIDIA:
+
+- NR always runs on the **Finished Picture**, at screen size. To make it lighter, use Preset B, 1 pass and a lower **Model resolution**.
+- The first time, the network takes a while to build. The picture stays as it is until then, and the menu says so.
+- **Memory**, **Skin texture** and the model's skin mask are not available. The skin mask goes by colour.
+- **Preset** A and B run the models you installed in PengVIn. If one is missing, the other runs.
+
+When you report back, please say your card, your Mesa version, the FPS with NR on and off, and whether the picture looks right.
 
 ## When PengVIn updates
 
@@ -34,11 +55,14 @@ PengVIn's updater only updates the official build, and then reopens that one, wi
 
 ## Use
 
-Open **PengVIn with F5** from your app menu. The effect is on from the start: PengVIn's own **Neural Rendering** switch no longer matters here. In game, **Insert** opens the F5 menu, where **Enable Neural Rendering** turns the effect on and off. Your official PengVIn stays as it was, and your saves are shared.
+Open **PengVIn with F5** from your app menu. The effect is on from the start: PengVIn's own **Neural Rendering** switch no longer matters here (except on AMD). In game, **Insert** opens the F5 menu, where **Enable Neural Rendering** turns the effect on and off. Your official PengVIn stays as it was, and your saves are shared.
 
 - **NR Pass at** chooses where the effect runs. **Before Super Resolution** is the lightest. **After** and **Finished Picture** run at screen size and cost much more.
-- Too slow? Use 1 pass, then **Before Super Resolution**, then a lower **Model resolution**.
+- **Preset** chooses the network. **Preset A** is the larger, older one: it changes the scene and its lighting more, and costs about 70% more time per pass. **Preset B** is the newer, lighter one. **Default** runs B.
+- **Local Tone** sets how much the scene's lighting changes, **Local Structure** the fine detail. Above 1, structure gets stronger on Preset A, but on Preset B it weakens the whole effect: keep it at 1 or less there and raise tone.
+- Too slow? Use Preset B, 1 pass, then **Before Super Resolution**, then a lower **Model resolution**.
 - Still shimmering? Raise **Stability** (0.60 by default), just above **Pass 1**. If fast-moving things look soft, lower it.
+- Trails behind moving things? Lower **Memory** (0.85 by default), below **Stability**. Lower also weakens the effect; 1 is the strongest effect with the longest trail. **Local Structure** above 1 lengthens trails on Preset B.
 - **Image > Override** and **Sharpness** sharpen the result. Start at 0.3 or 0.4: sharpening also brings back some shimmer.
 - **Skin mask** finds skin with the network itself. **Skin texture** (1 by default, 0 turns it off) strengthens pores, wrinkles and relief on skin only. **Preview mask** shows what counts as skin, in white. If **Mask in use** says "colour", turn on **Read skin from the model**.
 - Skin looks dirty or grainy? Lower **Skin texture**.
@@ -46,11 +70,11 @@ Open **PengVIn with F5** from your app menu. The effect is on from the start: Pe
 
 ## Known gaps
 
-- Whether it works, and how fast, on anything other than the RTX 5070.
+- Whether it works, and how fast, on anything other than the RTX 5070, AMD included.
 - Output to an HDR display has not been tested.
 - There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
 - The skin mask can pick up small patches that are not skin, such as light clothes or wood.
-- With 2 or more passes, a faint trail can remain behind moving things.
+- A faint trail can still remain behind moving things, more so with 2 or more passes.
 - **Faces only** in the input styles still finds skin by colour. **Tone and structure per region** and **Skin softening** are not available on Linux.
 - **Fake HDR** in the Image tab does nothing on Linux yet.
 - Optical F5Low, Superior Scaling with a private DLSS and "Run the model before Super Resolution" are not available on Linux.
@@ -67,4 +91,4 @@ Open an issue with your GPU, resolution, the settings you used, what you saw, an
 
 ## License
 
-GPL-3.0. You can share this folder with its license files, **without** the DLL and without the `data` and `plan` files the installer generates. The source code is in `fonte/`, the PengVIn patch in `patch/`. Credits are in [CREDITS.md](CREDITS.md). Built with help from Claude (AI).
+GPL-3.0. You can share this folder with its license files, **without** the DLL and without the `data`, `data-a`, `plan` and `plan-a` files the installer generates. The source code is in `fonte/`, the PengVIn patch in `patch/`. Credits are in [CREDITS.md](CREDITS.md). Built with help from Claude (AI).

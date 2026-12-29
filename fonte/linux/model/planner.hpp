@@ -26,10 +26,12 @@ struct Planner {
   std::vector<Step> steps; std::vector<uint32_t> tables; std::vector<Blob> blobs;
   uint64_t work = 0; unsigned weights = 0;
   uint64_t record = 0, scene = 0; // frame.comp's record of the field (4 words a pixel) and the picture on its way in and out (2 words a pixel)
-  uint64_t skin = 0; unsigned skinOrder = 0; int cols = 0, rows = 0; // the numbers the skin mask is read from (block 23's, 256 a token of 16x16 pixels), where each tile of 4x4 tokens lies
+  uint64_t skin = 0; unsigned skinOrder = 0; int cols = 0, rows = 0; // the numbers the skin mask is read from (those of the last block of 256 channels, 256 a token of 16x16 pixels), where each tile of 4x4 tokens lies
   uint64_t noise = 0;             // in the tables, behind what the host fills in: 2 words a pixel of the field, made on the card
 
-  Planner(int w, int h) : valid{w, h} {
+  const Net::Model &net;
+
+  Planner(const Net::Model &model, int w, int h) : valid{w, h}, net(model) {
     field = {side(w), side(h)};
     if (field.h % (4 * align(h)) == 0 && field.w % (4 * align(w)) == 0) field.w += align(w);
     lv[0] = field;
@@ -39,16 +41,15 @@ struct Planner {
     noise = tables.size();
   }
 
+  uint64_t marks() const { return uint64_t(valid.w / 8 + 1) * (valid.h / 8 + 1); } // frame.comp, mark()
 private:
   static int up(int n, int a) { return (n + a - 1) / a * a; }
-  static int align(int n) { // a power of two for every halving that really halves
+  int align(int n) const { // a power of two for every halving that really halves; the small network's library doubles it where the first half is odd in tiles
     int count = 0;
-    for (int k = 0, s = n; k < 6; ++k) { const int half = up((s + 1) / 2, 4); count += half < s; if (!k && half % 8) ++count; s = half; }
+    for (int k = 0, s = n; k < 6; ++k) { const int half = up((s + 1) / 2, 4); count += half < s; if (!k && half % 8 && net.doubles) ++count; s = half; }
     return 1 << count;
   }
-  static int side(int n) { return std::max(320, up(n, align(n))); }
-  static int level(int b) { return b == 0 ? 0 : b < 11 ? (b + 1) / 2 : b < 19 ? 6 : b < 22 ? 5 : 4 - (b - 22) / 2; }
-  static Size shift(int b) { if (b == 2 || b == 4 || b == 6 || b == 8 || b == 10 || b == 30) return {1, 1}; return b >= 20 ? Size{b % 2 == 0, b % 2} : Size{0, 0}; }
+  int side(int n) const { return std::max(320, up(n, align(n))); }
   // Raster tile of each tile of a w x h raster in the order of 8x8 windows that start `s` tiles outside it; -1: outside.
   struct Order {
     std::vector<int> t, inv; int w, h;
@@ -93,40 +94,42 @@ private:
   }
 
   void layout() {
-    Order od[31], flat[7]; uint64_t bytes[31]{};
+    const int count = net.count, post = count - 1; std::vector<Order> od(count); Order flat[7]; std::vector<uint64_t> bytes(count);
+    auto kind = [&](int b) { return net.blocks[b].kind; };
+    auto down = [&](int b) { return kind(b) == Net::Pre || kind(b) == Net::Down; };
     for (int k = 1; k < 7; ++k) flat[k] = Order(lv[k], {0, 0}, false);
-    for (int b = 0; b < 31; ++b) { od[b] = b >= 11 && b <= 18 ? flat[6] : Order(lv[level(b)], b == 19 ? shift(20) : shift(b), true); bytes[b] = uint64_t(od[b].size()) * 16 * Net::blocks[b].L; }
-    auto down = [](int b) { return b <= 10 && b % 2 == 0; };
-    uint64_t skips = 0, state = 0, y8 = 0, y16 = 0, qkv = 0, ctx = 0, big = 0, parents = 0, pooled = 0;
-    for (int b = 0; b < 31; ++b) {
-      const int L = Net::blocks[b].L; const uint64_t n = bytes[b], padded = b >= 11 && b <= 18 ? uint64_t(up(od[b].size() * 16, 32)) * L : n;
-      if (down(b)) skips += (bytes[b] / 4 + 255) & ~255ull;
-      if (b != 30) state = std::max(state, bytes[b == 0 ? 1 : b] / 4);
-      if (L > 128) { y8 = std::max(y8, n / 4); ctx = std::max(ctx, n / 4); qkv = std::max(qkv, padded * 3 / 4); } // smaller blocks keep theirs in registers
-      if (b == 22) y16 = n / 2;
-      if (down(b) && b) pooled = std::max(pooled, uint64_t(flat[level(b) + 1].size()) * 16 * L / 4);
-      if (L > 128) big = std::max(big, bytes[b]);
-      if (b == 19 || (b >= 22 && b < 30 && b % 2 == 0)) parents = std::max(parents, uint64_t(od[b - 1].size()) * 16 * L / 2);
+    for (int b = 0; b < count; ++b) { // the decoder's first tokens go straight into the windows of the block after it
+      const auto &B = net.blocks[b], &S = kind(b) == Net::Decoder ? net.blocks[b + 1] : B; od[b] = kind(b) == Net::Vit ? flat[6] : Order(lv[B.level], {S.sx, S.sy}, true); bytes[b] = uint64_t(od[b].size()) * 16 * B.L;
     }
-    qkv = std::max({qkv, big + 256 + std::max(big / 4, pooled), bytes[30] / 16}); ctx = std::max(ctx, parents);
+    uint64_t skips = 0, state = 0, y8 = 0, y16 = 0, qkv = 0, ctx = 0, big = 0, parents = 0, pooled = 0;
+    for (int b = 0; b < count; ++b) {
+      const int L = net.blocks[b].L; const uint64_t n = bytes[b], padded = kind(b) == Net::Vit ? uint64_t(up(od[b].size() * 16, 32)) * L : n;
+      if (down(b)) skips += (n / 4 + 255) & ~255ull;
+      if (b != post) state = std::max(state, bytes[b == 0 ? 1 : b] / 4);
+      if (L > 128) { y8 = std::max(y8, n / 4); ctx = std::max(ctx, n / 4); qkv = std::max(qkv, padded * 3 / 4); big = std::max(big, n); } // smaller blocks keep theirs in registers
+      if (kind(b) == Net::Up && L == 256) y16 = n / 2;
+      if (kind(b) == Net::Down) pooled = std::max(pooled, uint64_t(flat[net.blocks[b].level + 1].size()) * 16 * L / 4);
+      if (kind(b) == Net::Decoder || kind(b) == Net::Up) parents = std::max(parents, uint64_t(od[b - 1].size()) * 16 * L / 2);
+    }
+    qkv = std::max({qkv, big + 256 + std::max(big / 4, pooled), bytes[post] / 16}); ctx = std::max(ctx, parents);
     const uint64_t SKIPS = region(skips), X[2] = {region(state), region(state)}, Y8 = region(y8), Y16 = region(y16), QKV = region(qkv), CTX = region(ctx);
     const uint64_t H1 = QKV, H2 = QKV + ((big + 255) & ~255ull), PAR = CTX, OUT = QKV;
-    record = region(uint64_t(field.w) * field.h * 4); scene = region(uint64_t(valid.w) * valid.h * 2);
+    record = region(uint64_t(field.w) * field.h * 4); scene = region(uint64_t(valid.w) * valid.h * 2 + marks());
 
-    uint64_t cur = X[0], skipAt[31]{}, at = SKIPS; const Order *x = nullptr;
+    std::vector<uint64_t> skipAt(count); uint64_t cur = X[0], at = SKIPS; const Order *x = nullptr;
     auto name = [](auto... v) { std::string s; ((s += [](auto k) { if constexpr (std::is_same_v<decltype(k), int>) return std::to_string(k); else return std::string(k); }(v)), ...); return s; };
     auto zero = [&](int b, uint64_t where, int k, uint64_t words) { // a pool that does not reach the whole raster leaves zeros
       if (lv[k - 1].w / 2 != lv[k].w || lv[k - 1].h / 2 != lv[k].h) steps.push_back({b, -1, unsigned(words), 1, 0, {{Work, where}}});
     };
-    for (int b = 0; b < 31; ++b) {
-      const auto &B = Net::blocks[b]; const Net::Mat *m = B.mm; const int L = B.L, H = L / 32; const unsigned N = od[b].size(); const uint64_t nxt = cur == X[0] ? X[1] : X[0];
-      if (b == 19) {
+    for (int b = 0; b < count; ++b) {
+      const auto &B = net.blocks[b]; const Net::Mat *m = B.mm; const int L = B.L, H = L / 32; const unsigned N = od[b].size(); const uint64_t nxt = cur == X[0] ? X[1] : X[0];
+      if (B.kind == Net::Decoder) {
         run(b, "p1024_512_h_16", x->size(), 16, {{"X", cur}, {"W", mat(m[0])}, {"Y16", PAR}});
-        run(b, "up512", N, 1, {{"X", PAR}, {"PI", halved(od[b], *x)}, {"S", skipAt[10]}, {"SI", gather(od[10], od[b])}, {"GU", gains(B.up, 512)}, {"Y", nxt}}); cur = nxt; x = &od[b]; continue;
+        run(b, "up512", N, 1, {{"X", PAR}, {"PI", halved(od[b], *x)}, {"S", skipAt[B.skip]}, {"SI", gather(od[B.skip], od[b])}, {"GU", gains(B.up, 512)}, {"Y", nxt}}); cur = nxt; x = &od[b]; continue;
       }
-      if (b == 24) { skin = cur; skinOrder = table(od[23].inv); cols = lv[4].w; rows = lv[4].h; steps.push_back({b, -3, 0, 0, 0, {}}); }
+      if (B.kind == Net::Up && L == 128) { skin = cur; skinOrder = table(od[b - 1].inv); cols = lv[4].w; rows = lv[4].h; steps.push_back({b, -3, 0, 0, 0, {}}); }
       const unsigned sc = blob(Copy, B.scale, H, 0, H);
-      if (b >= 11 && b <= 18) {
+      if (B.kind == Net::Vit) {
         const uint64_t n = N * 16;
         run(b, "p1024_4096_vit_8", N, 128, {{"X", cur}, {"W", mat(m[0])}, {"Y", H1}});
         run(b, "p4096_1024_res0_s8_8", N, 32, {{"X", H1}, {"W", mat(m[1])}, {"G", gains(m[1].gain, L)}, {"S", cur}, {"Y", Y8}});
@@ -143,7 +146,7 @@ private:
         const unsigned w = mat(m[3]), g = gains(m[3].gain, L);
         if (same) run(b, "p512_512_res0_s8_8", N, H, {{"X", H2}, {"W", w}, {"G", g}, {"S", cur}, {"Y", Y8}}); else run(b, "p512_512_res0_s8x_8", N, H, {{"X", H2}, {"W", w}, {"G", g}, {"S", cur}, {"SI", xi}, {"Y", Y8}});
         run(b, "p512_1536_h_norm", N, 3 * H, {{"X", Y8}, {"W", mat(m[4])}, {"Y", QKV}, {"SC", sc}}); attend(N); const unsigned p = mat(m[5]), pg = gains(m[5].gain, L);
-        if (b == 10) {
+        if (B.kind == Net::Down) {
           skipAt[b] = at; zero(b, H2, 6, flat[6].size() * 16ull * L / 4);
           run(b, "p512_512_res0_rows_s8_8_pool", N, H, {{"X", CTX}, {"W", p}, {"G", pg}, {"S", Y8}, {"Y", at}, {"YP", H2}, {"YI", halved(od[b], flat[6])}}); at += (bytes[b] / 4 + 255) & ~255ull;
           run(b, "p512_1024_h_8", flat[6].size(), 32, {{"X", H2}, {"W", mat(m[6])}, {"Y", nxt}}); x = &flat[6];
@@ -151,24 +154,24 @@ private:
         cur = nxt; continue;
       }
       // 32 to 256 channels
-      const bool parent = b >= 22 && b % 2 == 0, fused = L <= 128, first = b == 0; const int k0 = first || (parent && b != 30) ? 1 : 0, ff = L > 32 ? 3 : 2; const Net::Mat *f = m + k0;
+      const bool parent = B.kind == Net::Up || B.kind == Net::Post, fused = L <= 128, first = b == 0; const int k0 = first || (parent && b != post) ? 1 : 0, ff = L > 32 ? 3 : 2; const Net::Mat *f = m + k0;
       unsigned pi = 0, si = 0, gu = 0, gm = 0, xi = 0, s = 0; std::string src = "gather";
       if (first) { src = "features"; std::vector<int> v; const int tw = field.w / 4; for (int t : od[b].t) v.push_back(t < 0 ? -1 : t % tw | t / tw << 16); xi = table(v); gu = blob(Floats16, m[0].at, 16, 32, 512); }
       else if (parent) {
-        src = b == 30 ? "main" : "up"; s = 30 - b; pi = halved(od[b], *x); si = gather(od[s], od[b]); gu = gains(B.up, L);
-        if (b == 30) gm = gains(B.main, L); else run(b, name("p", 2 * L, "_", L, "_h_16"), x->size(), 2 * L <= 128 ? 1 : H, {{"X", cur}, {"W", mat(m[0])}, {"Y16", PAR}});
+        src = b == post ? "main" : "up"; s = B.skip; pi = halved(od[b], *x); si = gather(od[s], od[b]); gu = gains(B.up, L);
+        if (b == post) gm = gains(B.main, L); else run(b, name("p", 2 * L, "_", L, "_h_16"), x->size(), 2 * L <= 128 ? 1 : H, {{"X", cur}, {"W", mat(m[0])}, {"Y16", PAR}});
       } else xi = gather(*x, od[b]);
       const Net::Mat &q = f[ff], &p = f[ff + 1]; const unsigned rs = gains(f[ff - 1].gain, L), pg = gains(p.gain, L);
       if (fused) { // one launch per block; the weights lie one behind the other
         const unsigned w = mat(f[0]); for (int k = 1; k <= ff + 1; ++k) mat(f[k]);
-        std::vector<std::pair<const char *, uint64_t>> a{{"X", first ? record : parent && b != 30 ? PAR : cur}, {"W", w}, {"G", rs}, {"SC", sc}, {"B", bias}, {"GP", pg}};
+        std::vector<std::pair<const char *, uint64_t>> a{{"X", first ? record : parent && b != post ? PAR : cur}, {"W", w}, {"G", rs}, {"SC", sc}, {"B", bias}, {"GP", pg}};
         if (parent) a.insert(a.end(), {{"PI", pi}, {"S", skipAt[s]}, {"SI", si}, {"GU", gu}}); else a.push_back({"XI", xi});
         if (first) a.insert(a.end(), {{"N", 0}, {"P", uint64_t(field.w)}, {"C", 0}, {"GU", gu}});
-        if (b == 30) {
+        if (b == post) {
           std::vector<int> v; const int tw = field.w / 4; for (int t : od[b].t) v.push_back(t < 0 ? -1 : t % tw | t / tw << 16); const unsigned at = table(v);
-          a.insert(a.end(), {{"GM", gm}, {"O", OUT}, {"HW", blob(Copy, Net::headAt, 128, 0, 128)}}); run(b, "swin32_main_head", N / 4, 1, a); steps.push_back({b, -2, N, 1, 0, {{Work, OUT}, {Table, at}}});
+          a.insert(a.end(), {{"GM", gm}, {"O", OUT}, {"HW", blob(Copy, net.headAt, 128, 0, 128)}}); run(b, "swin32_main_head", N / 4, 1, a); steps.push_back({b, -2, N, 1, 0, {{Work, OUT}, {Table, at}}});
         } else if (down(b)) {
-          const int k = level(b) + 1; const uint64_t to = first ? nxt : H2; skipAt[b] = at; zero(b, to, k, flat[k].size() * 16ull * L / 4);
+          const int k = B.level + 1; const uint64_t to = first ? nxt : H2; skipAt[b] = at; zero(b, to, k, flat[k].size() * 16ull * L / 4);
           a.insert(a.end(), {{"Y", at}, {"YP", to}, {"YI", halved(od[b], flat[k])}}); at += (bytes[b] / 4 + 255) & ~255ull; run(b, name("swin", L, "_", src.c_str(), "_8_pool"), N / 4, 1, a); x = &flat[k];
           if (!first) run(b, name("p", L, "_", 2 * L, "_h_8"), x->size(), 1, {{"X", to}, {"W", mat(f[ff + 2])}, {"Y", nxt}});
         } else { a.push_back({"Y", nxt}); run(b, name("swin", L, "_", src.c_str(), "_8"), N / 4, 1, a); x = &od[b]; }
@@ -180,7 +183,7 @@ private:
       if (parent) run(b, "p256_256_res16_s16_8", N, H, {{"X", H2}, {"W", mat(f[2])}, {"G", rs}, {"S", Y16}, {"Y", Y8}}); else run(b, "p256_256_res16_s8x_8", N, H, {{"X", H2}, {"W", mat(f[2])}, {"G", rs}, {"S", cur}, {"SI", xi}, {"Y", Y8}});
       run(b, "p256_768_h_norm", N, 3 * H, {{"X", Y8}, {"W", mat(q)}, {"Y", QKV}, {"SC", sc}}); attend(N); const unsigned pw = mat(p);
       if (down(b)) {
-        const int k = level(b) + 1; skipAt[b] = at; zero(b, H2, k, flat[k].size() * 16ull * L / 4);
+        const int k = B.level + 1; skipAt[b] = at; zero(b, H2, k, flat[k].size() * 16ull * L / 4);
         run(b, "p256_256_res16_rows_s8_8_pool", N, H, {{"X", CTX}, {"W", pw}, {"G", pg}, {"S", Y8}, {"Y", at}, {"YP", H2}, {"YI", halved(od[b], flat[k])}}); at += (bytes[b] / 4 + 255) & ~255ull;
         run(b, "p256_512_h_8", flat[k].size(), 2 * H, {{"X", H2}, {"W", mat(f[ff + 2])}, {"Y", nxt}}); x = &flat[k];
       } else { run(b, "p256_256_res16_rows_s8_8", N, H, {{"X", CTX}, {"W", pw}, {"G", pg}, {"S", Y8}, {"Y", nxt}}); x = &od[b]; }

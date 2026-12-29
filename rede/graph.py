@@ -1,9 +1,12 @@
 import os
 import struct, sys, numpy as np
 from pathlib import Path
-import encode as e, deep as d
+import encode as e, deep as d, nets
 
+# graph.py <network .bin> <folder>: the network is told by its checksum (deep.py). LAST: the last block.
 root = Path(sys.argv[2])
+TABLE = nets.NETS[d.network]
+LAST = len(TABLE) - 1
 base = 72000000
 constants = (root / "data").open("wb")
 ops = []
@@ -95,11 +98,11 @@ saved = 5000000
 skips = {}
 n = 256
 tile = put(ids(8))
-for b in range(31):
+for b, (width, role, sx, sy, skip, level) in enumerate(TABLE):
     cur = 12000000
-    if 9 <= b <= 21:
-        vit = 11 <= b <= 18
-        T, L = (16, 1024) if vit or b == 19 else (64, 512)
+    if width >= 512:
+        vit = role == nets.VIT
+        T, L = (16, 1024) if vit or role == nets.DECODER else (64, 512)
         H = L // 32
 
         def raw(layer, suffix="", dtype="u1"):
@@ -113,11 +116,11 @@ for b in range(31):
         def gain(j):
             return put(raw(j, ".skip_weight", "<f2"))
 
-        if b == 9:
+        if b and TABLE[b - 1][0] == 256:
             x = op(T * L, 9, x, tile, l=L)
-        if b == 19:
+        if role == nets.DECODER:
             y = mm(x, weight(0, L), m=3)
-            x = op(64 * 512, 5, y, l=512, s=skips[10], r=gain(0))
+            x = op(64 * 512, 5, y, l=512, s=skips[skip], r=gain(0))
         else:
             if vit:
                 y = mm(x, weight(0, L), m=2)
@@ -142,23 +145,18 @@ for b in range(31):
             y = mm(y, weight(1, ops[-1][6]), s=x, r=gain(1))
             ctx = attention(mm(y, wq, m=3), scales, bias, T)
             layer = 4 if vit else 3
-            x = mm(ctx, weight(layer, L), m=3 if b == 10 else 0, s=y, r=gain(layer))
-            if b == 10:
+            x = mm(ctx, weight(layer, L), m=3 if role == nets.DOWN else 0, s=y, r=gain(layer))
+            if role == nets.DOWN:
                 skips[b] = op(T * L, 12, x, dst=saved)
                 saved += T * L
                 x = mm(op(16 * L, 4, x, l=L), weight(4, L), rows=16)
-            if b == 21:
+            if TABLE[b + 1][0] == 256:
                 x = op(T * L, 10, x, tile, l=L, m=3)
     else:
-        L = (
-            [32, 32, 32, 64, 64, 128, 128, 256, 256][b]
-            if b < 9
-            else 256 >> ((b - 22) // 2)
-            if b < 30
-            else 32
-        )
+        L = width
+        up = role in (nets.UP, nets.POST)
         H = L // 32
-        kind, data = e.params(b, L)
+        kind, data = e.params(b, L, 0 if b == 0 else 2 if role == nets.DOWN else 1)
         a = np.frombuffer(data, "f")
 
         def take(rows, k=1):
@@ -169,9 +167,9 @@ for b in range(31):
         def half(key):
             return np.frombuffer(e.entries[key], "<f2")
 
-        if b >= 22 and b % 2 == 0:
+        if up:
             n *= 2
-            if b == 30:
+            if b == LAST:
                 x = op(
                     n * n * L,
                     7,
@@ -194,12 +192,8 @@ for b in range(31):
                     m=3,
                     rows=n * n // 4,
                 )
-                x = op(n * n * L, 6, z, k=n, l=L, s=skips[30 - b], r=put(gains))
-        order = ids(
-            n,
-            4 if kind == 2 or b >= 22 and b % 2 == 0 else 0,
-            4 if kind == 2 or b == 30 or b >= 22 and b % 2 else 0,
-        )
+                x = op(n * n * L, 6, z, k=n, l=L, s=skips[skip], r=put(gains))
+        order = ids(n, 4 * sx, 4 * sy)
         index = put(order)
         T = len(order)
         x = op(T * (16 if b == 0 else L), 9, x, index, l=16 if b == 0 else L)
@@ -228,16 +222,16 @@ for b in range(31):
             n //= 2
             x = op(T * L // 4, 10, x, idx, l=L, m=3)
         else:
-            x = op(T * L, 10, z, index, l=L, m=3 if b == 30 else 0)
-            if b == 30:
+            x = op(T * L, 10, z, index, l=L, m=3 if b == LAST else 0)
+            if b == LAST:
                 x = op(n * n * 3, 8, x, put(half("out_project")[:96]), s=rgb)
         assert not len(a)
     assert saved < 10000000
     # Persistent ping-pong between blocks
     length = (
-        n * n * L if b < 9 or b >= 22 else (16 * 1024 if 10 <= b <= 18 else 64 * 512)
+        n * n * L if width < 512 else (16 * 1024 if role in (nets.VIT, nets.DOWN) else 64 * 512)
     )
-    if b == 30:
+    if b == LAST:
         length = n * n * 3
     assert length <= 1000000 and ops[-1][3] == x
     x = ops[-1][3] = 10000000 + (b % 2) * 1000000

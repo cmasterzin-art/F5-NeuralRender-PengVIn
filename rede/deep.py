@@ -6,11 +6,12 @@ import numpy as np
 
 model = sys.argv[1]
 data = Path(model).read_bytes()
-if (
-    hashlib.sha256(data).hexdigest()
-    != "7e966e2639dbec6596aa0bac3b8761137d2c40ca8cb4aca30df7ca10043c6e33"
-):
-    raise ValueError("CC_SMALL_FP8 incorreto")
+network = {
+    "7e966e2639dbec6596aa0bac3b8761137d2c40ca8cb4aca30df7ca10043c6e33": "CC_SMALL_FP8",
+    "2b41c888cf4155b8958c665ba64018ab0bd25c85fc71a2b6db86d0d04d1f7fbd": "CC_SILVER_AARDWOLD",
+}.get(hashlib.sha256(data).hexdigest())
+if not network:
+    raise ValueError("unknown network file: " + model)
 entries = {}
 at = 16
 for _ in range(struct.unpack_from("<I", data, 8)[0]):

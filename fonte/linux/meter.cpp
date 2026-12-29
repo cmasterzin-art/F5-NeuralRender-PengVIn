@@ -76,6 +76,7 @@ F5Meter::Call::~Call()
     const auto c = F5Host::Counters(); const double pictures = double(c.evaluated - g_ran);
     auto line = std::format("{:.1f} calls/s, {:.1f} network runs/s, {} passes' networks, graphics {:.2f} ms a picture, processor {:.3f} ms a call (longest {:.2f}), F5's own memory {} MB", g_sum.calls / seconds, pictures / seconds, c.features,
                             g_gpuSeen ? g_gpu / g_gpuSeen : 0.0, g_sum.cpu * 1e-6 / g_sum.calls, g_sum.worst * 1e-6, F5Memory::Bytes() >> 20);
-    g_sum = {}; g_since = end; g_ran = c.evaluated; g_gpu = 0; g_gpuSeen = 0;
+    if (finished) line += std::format(", {} of {} finished pictures without motion vectors", blind, finished);
+    finished = blind = 0; g_sum = {}; g_since = end; g_ran = c.evaluated; g_gpu = 0; g_gpuSeen = 0;
     try { std::thread(Report, std::move(line)).detach(); } catch (const std::exception&) {}
 }

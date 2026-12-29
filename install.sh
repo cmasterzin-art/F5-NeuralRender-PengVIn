@@ -17,21 +17,37 @@ for d in /sys/bus/pci/devices/*; do
   if ((n == 0x2f04)); then placa=tested; break; fi
   if ((n >= 0x2680 && n <= 0x28ff)); then placa='RTX 40'; elif ((n >= 0x2b80 && n <= 0x2dff || n >= 0x2f00 && n <= 0x2f7f)); then placa='RTX 50'; fi
 done
-[[ $placa ]] || para 'This version is for GeForce RTX 40 and RTX 50 cards, and none was found in this computer.'
-if [[ $placa != tested ]]; then
+# AMD: the network is DLSSNR-AMD's, which PengVIn installs itself, and only for the cards it runs on.
+if [[ ! $placa ]]; then
+  for d in /sys/bus/pci/devices/*; do [[ $(<"$d/vendor") == 0x1002 && $(<"$d/class") == 0x03* ]] && placa=AMD; done
+  if [[ $placa ]]; then
+    for d in "$P"/deps/dlssnr-*/; do [[ -f $d/build-v2.sha256 && ( -f $d/libpengvin-dlssnr.so || -f $d/libpengvin-dlssnr-rdna3.so ) ]] && placa='AMD ready'; done
+    [[ $placa == 'AMD ready' ]] || para 'On AMD, F5 uses the network that PengVIn installs, and it is not installed yet. It needs a Radeon RX 7000 or RX 9000 card. Open the official PengVIn, install Neural rendering (DLSSNR-AMD) in Graphics Components, and run this again.'
+  fi
+fi
+[[ $placa ]] || para 'This version is for GeForce RTX 40 and RTX 50 and Radeon RX 7000 and RX 9000 cards, and none was found in this computer.'
+if [[ $placa == AMD* ]]; then
+  printf '\nAMD support is experimental: nobody has run it on a real AMD card yet. At worst, it can freeze the display and force a reboot.\nSave your work and close your games.\n'
+  read -r -p 'Continue? [y/N] ' r || r=; [[ $r == [yYsS]* ]] || para 'Nothing was installed.'
+elif [[ $placa != tested ]]; then
   printf '\nYour card is an %s model that has not been tested yet; only the RTX 5070 has.\nBefore installing, a short test runs the network on it. At worst, it can freeze the display and force a reboot.\nSave your work and close your games.\n' "$placa"
   read -r -p 'Continue? [y/N] ' r || r=; [[ $r == [yYsS]* ]] || para 'Nothing was installed.'
 fi
 (cd "$aqui/f5" && sha256sum --quiet -c SHA256SUMS) || para 'The files in this folder are incomplete or damaged. Download it again.'
 python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$aqui/f5/libf5.so" || para 'The F5 library does not load on this system. It needs glibc 2.43 or newer, freetype and vulkan-icd-loader.'
 [[ ! -e $X/linux ]] || para "$X is the development folder of the mod. It was left alone."
-certa() { [[ -f $1/data && -f $1/plan ]] && (cd "$1" && sha256sum --quiet -c "$aqui/rede/rede.sha256") >/dev/null 2>&1; }
-# An earlier version of the mod left the same weights here: only the small "plan" is renewed.
-pesos() { [[ -f $X/f5/neural/plan ]] && (cd "$X/f5/neural" 2>/dev/null && grep ' data$' "$aqui/rede/rede.sha256" | sha256sum --quiet -c -) >/dev/null 2>&1; }
+certa() { [[ -f $1/data && -f $1/plan && -f $1/data-a && -f $1/plan-a ]] && (cd "$1" && sha256sum --quiet -c "$aqui/rede/rede.sha256") >/dev/null 2>&1; }
+# An earlier version of the mod left the same weights here: only the small "plan" files are renewed.
+pesos() { [[ -f $X/f5/neural/plan && -f $X/f5/neural/plan-a ]] && (cd "$X/f5/neural" 2>/dev/null && grep -E ' data(-a)?$' "$aqui/rede/rede.sha256" | sha256sum --quiet -c -) >/dev/null 2>&1; }
 dll=${1:-$aqui/nvngx_dlssnr.dll}
+if [[ $placa != AMD* ]]; then
+if ! certa "$X/f5/neural" && ! pesos && [[ ! -f $dll && -f $X/f5/neural/data ]]; then para 'This version also has Preset A, the larger network, which is not on this computer yet. It needs nvngx_dlssnr.dll version 310.9.16 one more time: put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll'; fi
 certa "$X/f5/neural" || pesos || [[ -f $dll ]] || para "nvngx_dlssnr.dll version 310.9.16 is missing. Put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll"
+fi
 echo "==> Copying to $X"
 mkdir -p "$X/f5" && cp -r -- "$aqui/f5/." "$X/f5/" && rm -rf -- "${X:?}/patch" && cp -r -- "$aqui/patch" "$X/patch" && cp -- "$aqui/f5-pengvin" "$X/.f5-pengvin" && chmod 755 "$X/.f5-pengvin" && mv -fT -- "$X/.f5-pengvin" "$X/f5-pengvin" || para 'Could not copy the files.'
+if [[ $placa == AMD* ]]; then : > "$X/amd"; exec "$X/f5-pengvin"; fi
+rm -f -- "$X/amd"
 if ! certa "$X/f5/neural" && pesos; then echo '==> Renewing the network file'; python3 "$aqui/rede/replan.py" "$X/f5/neural" || true; fi
 if ! certa "$X/f5/neural"; then echo '==> Generating the network from your DLL'; bash "$aqui/rede/gerar.sh" "$dll" "$X/f5/neural" || para 'Could not generate the network.'; fi
 echo '==> Testing the network on your GPU'
