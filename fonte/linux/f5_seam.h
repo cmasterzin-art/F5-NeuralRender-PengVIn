@@ -12,10 +12,10 @@ typedef struct F5Seam
     uint32_t render[2], output[2];
     float motionScale[2], jitter[2], preExposure, frameMs;
     uint32_t createFlags; // NVSDK_NGX_DLSS_Feature_Flags
-    uint32_t reset, reconstruction, writesWithoutFormat;
+    uint32_t reset, reconstruction, writesWithoutFormat; // reconstruction: 0 DLSS, 1 DLSS Ray Reconstruction, 2 FSR or another upscaler
     char gpuName[256]; uint32_t vendorId, deviceId; uint64_t vram;
 } F5Seam;
-// An AMD card: the network is DLSSNR-AMD's, which the host installed, and F5 always runs on the finished picture. Called once the library is
+// An AMD card: the network is DLSSNR-AMD's, which the host installed. Called once the library is
 // open (no device yet) and again before the first picture of each device.
 typedef struct F5AmdHost
 {

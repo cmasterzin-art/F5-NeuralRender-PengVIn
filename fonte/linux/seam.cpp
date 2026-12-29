@@ -28,10 +28,10 @@ std::mutex g_lock; VkDevice g_seen;
 // The host's own DLSS as the menu's running upscaler: read only, F5 neither makes nor replaces it.
 struct HostFeature final : IFeature
 {
-    bool rr; HostFeature(NVSDK_NGX_Parameter* p, bool r) : IFeature(GetNextHandleId(), p), rr(r) { SetCustomName(F5Amd::On() ? "PengVIn upscaler" : r ? "PengVIn DLSS RR" : "PengVIn DLSS"); }
+    uint32_t kind; HostFeature(NVSDK_NGX_Parameter* p, uint32_t k) : IFeature(GetNextHandleId(), p), kind(k) { SetCustomName(k == 2 ? "PengVIn upscaler" : k ? "PengVIn DLSS RR" : "PengVIn DLSS"); } // F5Seam::reconstruction
     bool IsWithDx12() override { return false; }
     feature_version Version() override { return {}; } // the host does not say
-    Upscaler GetUpscalerType() const override { return F5Amd::On() ? Upscaler::FFX : rr ? Upscaler::DLSSD : Upscaler::DLSS; }
+    Upscaler GetUpscalerType() const override { return kind == 2 ? Upscaler::FFX : kind ? Upscaler::DLSSD : Upscaler::DLSS; }
     API Api() const override { return API::Vulkan; }
     bool AutoExposure() override { return true; } // the host always makes its DLSS so (pengvin-gpu, external/dlss/ngx.rs, flags)
     void Sharpened(float v) { _sharpness = v; } // what the menu shows as the current one
@@ -98,13 +98,13 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
         params->Set(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, s->preExposure); params->Set(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, s->frameMs);
         params->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, s->createFlags); params->Set(NVSDK_NGX_Parameter_Reset, s->reset);
         F5Host::SetTitleMotion({ s->motion.image, { s->motionScale[0] / s->render[0], s->motionScale[1] / s->render[1] } });
-        static bool lastRr = false; if (s->before != 2) lastRr = s->reconstruction != 0;
-        const bool rr = lastRr; // the present does not know which DLSS made its picture
+        static uint32_t kind = F5Amd::On() ? 2 : 0; if (s->before != 2) kind = std::min(s->reconstruction, 2u); // the present does not know which upscaler made its picture
+        const bool rr = kind == 1;
         // One of each for the process: the menu's thread keeps the pointer.
-        static HostFeature* features[2] {}; auto*& feature = features[rr]; if (!feature) feature = new HostFeature(params, rr);
-        if (!s->before || (s->before == 2 && F5Amd::On())) { feature->Follow(params, *s); state.currentFeature = feature; state.nvngxExists = true; }
+        static HostFeature* features[3] {}; auto*& feature = features[kind]; if (!feature) feature = new HostFeature(params, kind);
+        if (!s->before || (s->before == 2 && kind == 2)) { feature->Follow(params, *s); state.currentFeature = feature; state.nvngxExists = true; }
         static bool ranBefore = false; F5Probe::Next(*s);
-        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); const bool calm = F5Steady::Run(*s, changed ? cfg->DlssNrStability.value_or_default() : 0.f); return Sharpen(*s, features[rr]) || changed || calm; }
+        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); const bool calm = F5Steady::Run(*s, changed ? cfg->DlssNrStability.value_or_default() : 0.f); return Sharpen(*s, feature) || changed || calm; }
         if (cfg->DlssNrEnabled.value_or_default() && cfg->DlssNrFinishedPicture.value_or_default()) return 0; // its turn is at the present
         if (s->before)
         {
@@ -114,7 +114,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
             const auto& v = r->Resource.ImageViewInfo; *replaced = { v.Image, v.ImageView, v.Format, v.SubresourceRange.aspectMask, v.Width, v.Height }; F5Probe::Take(*s, *replaced, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1); return 1;
         }
         const bool after = cfg->DlssNrEnabled.value_or_default() && !ranBefore; if (after) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_GENERAL, 0);
-        DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, ranBefore); ranBefore = false; F5Steady::Run(*s, cfg->DlssNrEnabled.value_or_default() ? cfg->DlssNrStability.value_or_default() : 0.f, DlssNr::HostWhitePointVk()); Sharpen(*s, features[rr]);
+        DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, ranBefore); ranBefore = false; F5Steady::Run(*s, cfg->DlssNrEnabled.value_or_default() ? cfg->DlssNrStability.value_or_default() : 0.f, DlssNr::HostWhitePointVk()); Sharpen(*s, feature);
         if (after) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_GENERAL, 1);
     }
     catch (const std::exception& e) { static bool said = false; if (!said) { said = true; LOG_ERROR("host upscaler: {}", e.what()); } }
@@ -126,13 +126,11 @@ extern "C" __attribute__((visibility("default"))) void pengvin_f5_device_gone_v1
 }
 extern "C" __attribute__((visibility("default"))) int pengvin_f5_enabled_v1(void)
 {
-    if (F5Amd::On()) return 0;
     auto& c = *Config::Instance(); return c.DlssNrEnabled.value_or_default() && !c.DlssNrFinishedPicture.value_or_default() && !c.DlssNrDeferredDlss.value_or_default();
 }
 extern "C" __attribute__((visibility("default"))) int pengvin_f5_finished_v1(void)
 {
-    auto& c = *Config::Instance(); if (F5Amd::On() && !c.DlssNrFinishedPicture.value_or_default()) c.DlssNrFinishedPicture.set_volatile_value(true); // the only place there
-    return c.DlssNrEnabled.value_or_default() && c.DlssNrFinishedPicture.value_or_default();
+    auto& c = *Config::Instance(); return c.DlssNrEnabled.value_or_default() && c.DlssNrFinishedPicture.value_or_default();
 }
 namespace DlssNr
 {

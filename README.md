@@ -27,7 +27,7 @@ Updating from an older version of this mod? Do the same with the new ZIP. Your s
 
 ## AMD (first test)
 
-**Nobody has run this on a real AMD card yet.** The code was only checked with AMD's Mesa driver simulating an RX 7600, RX 7900 XTX and RX 9070 XT, which runs no graphics, so expect problems and save your work first.
+**The effect has not been seen working on a real AMD card yet.** Up to 0.5.6 it could not: F5 turned itself off for lack of a file that only NVIDIA installs have, and opening its menu closed the game. 0.5.8 fixes both. It was checked with AMD's Mesa driver simulating an RX 7600, RX 7900 XTX and RX 9070 XT, which runs no graphics, so expect problems and save your work first.
 
 On AMD, F5's menu and passes run around the network of [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), by mochizuki0323, which PengVIn itself installs.
 
@@ -38,7 +38,8 @@ On AMD, F5's menu and passes run around the network of [DLSSNR-AMD](https://gitl
 
 What differs from NVIDIA:
 
-- NR always runs on the **Finished Picture**, at screen size. To make it lighter, use Preset B, 1 pass and a lower **Model resolution**.
+- **NR Pass at** has all three places since 0.5.8. **Before** and **After Super Resolution** work with FSR and with PengVIn's DLSS for AMD. With XeSS, use **Finished Picture**.
+- It starts in **After Super Resolution**. To make it lighter, use **Before Super Resolution**, then Preset B, 1 pass and a lower **Model resolution**.
 - The first time, the network takes a while to build. The picture stays as it is until then, and the menu says so.
 - **Memory**, **Skin texture** and the model's skin mask are not available. The skin mask goes by colour.
 - **Preset** A and B run the models you installed in PengVIn. If one is missing, the other runs.

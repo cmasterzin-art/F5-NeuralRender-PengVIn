@@ -135,7 +135,7 @@ index 1beb28e17b16b9cfeb1bd83f79e1e0d3521de3ef..bf3d7e86cf4ef6681d57d9efd579d004
  
  #define VK_USE_PLATFORM_WIN32_KHR
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
-index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de518cb326 100644
+index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3bdb2bac6 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 +++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 @@ -2,6 +2,11 @@
@@ -212,20 +212,22 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      auto path = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx.dll_dlssnr.dll");
  
      if (!path.has_value())
-@@ -723,6 +753,12 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
+@@ -723,6 +753,14 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
  
  std::optional<std::filesystem::path> FindSnippet()
  {
 +#ifdef F5_LINUX
 +    // The local tensors, prepared for the provider (never downloaded or shipped)
 +    std::error_code ec;
++    if (F5Amd::On()) // its network is DLSSNR-AMD's: no file of NVIDIA's is on that computer
++        return F5Host::ModelRoot() / "amd";
 +    const auto local = F5Host::ModelRoot() / "data";
 +    return std::filesystem::exists(local, ec) ? std::optional(local) : std::nullopt;
 +#endif
      auto snippet = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx_dlssnr.dll");
  
      if (!snippet.has_value())
-@@ -811,10 +847,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
+@@ -811,10 +849,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
  // model stays (g_vk.feature is released only with the device or on Retry/off), but NR runs on the bridge's D3D12
  // device, and the menu has to show that route's controls. That is told by the seam going quiet WHILE a bridge is up; a
  // native Vulkan game that stops calling DLSS for a while (a menu, a loading screen) has no bridge and stays native.
@@ -250,7 +252,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
  
      // With Finished Picture on and NR enabled, NR on a Vulkan game is the D3D12 engine on the private device
      // (native/NativeDriverVk.cpp); a Vulkan model that is still alive (released after the off delay) is not what runs,
-@@ -1047,6 +1097,9 @@ static void NoteOnVk()
+@@ -1047,6 +1099,9 @@ static void NoteOnVk()
      g_vkOffReleaseTried = false;
  }
  
@@ -260,7 +262,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
  static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* params, VkInstance instance,
                               VkPhysicalDevice physicalDevice, VkDevice device, bool beforeSr, bool rayReconstruction,
                               bool& applied, bool* handled = nullptr)
-@@ -1054,7 +1107,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1054,7 +1109,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      applied = false;
      auto& cfg = *Config::Instance();
  
@@ -274,7 +276,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      {
          static bool warnedDeferred = false;
          if (!warnedDeferred)
-@@ -1082,7 +1140,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1082,7 +1142,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          return;
      }
  
@@ -283,7 +285,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      {
          // The native Vulkan model, and Superior Vulkan, may have been built before Finished Picture was switched on:
          // they are not used any more, so they go after the usual off delay (not NoteOnVk: this is the "not running"
-@@ -1452,7 +1510,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1452,7 +1512,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          if (!snippet.has_value())
          {
@@ -295,7 +297,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
              return;
          }
  
-@@ -1896,8 +1958,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1896,8 +1960,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const auto anchors = DlssNrTrim::Parse(cfg.DlssNrGameExposureTrimAnchors.value_or_default());
          const float trim = DlssNrTrim::TrimForKey(anchorKey, cfg.DlssNrWhitePointTrim.value_or_default(), anchors,
                                                    cfg.DlssNrGameExposureTrimPreview.value_or_default());
@@ -306,7 +308,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      }
      else if (requestedWhitePointSource == 3 && (g_vk.autoExposureValue > 1e-8f || g_vk.foundBaseWhitePoint > 0.0f))
      {
-@@ -1912,8 +1974,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1912,8 +1976,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const auto anchors = DlssNrTrim::Parse(cfg.DlssNrAutoExposureTrimAnchors.value_or_default());
          const float trim = DlssNrTrim::TrimForKey(baseWhitePoint, DlssNr::AutoTrimEffective(cfg),
                                                    anchors, cfg.DlssNrAutoExposureTrimPreview.value_or_default());
@@ -317,7 +319,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      }
  
      if (displayWhite)
-@@ -1923,6 +1985,21 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1923,6 +1987,21 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          debugWhitePoint = whitePoint;
      }
  
@@ -339,7 +341,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      static bool saidEncoding = false;
      static uint32_t saidSetting = 0;
  
-@@ -1952,6 +2029,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1952,6 +2031,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      encode.TransferStrength = cfg.DlssNrTransferStrength.value_or_default();
      encode.SkinProtection = cfg.DlssNrSkinProtection.value_or_default();
      encode.ShowSkinMask = cfg.DlssNrShowSkinMask.value_or_default();
@@ -356,7 +358,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
      encode.SkinDetail = SkinStrength(cfg.DlssNrSkinDetail.value_or_default());
      encode.SkinColour =
          cfg.DlssNrSkinToneEnabled.value_or_default() ? SkinStrength(cfg.DlssNrSkinColour.value_or_default()) : 0.0f;
-@@ -2882,6 +2969,25 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2882,6 +2971,25 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                                      vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEveryPlain.value_or_default(), 1u, 2u),
                                      (long long) (g_vk.frames & 0x3FFFFFFFFFFFFFFFull), nullptr, false,
                                      DlssNrVitReuse::kCopyPlain | DlssNrVitReuse::kCopyFp8);
@@ -382,7 +384,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
          evaluated = g_vk.evaluate(
              (void*) cmdBuffer, passFeature, g_vk.capabilityParams, &input->ngx, modelDepth,
              superiorMatched ? &SuperiorVk::motion.ngx : (spatial ? modelMotion : reusePlan.motion), &answer->ngx,
-@@ -2965,7 +3071,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2965,7 +3073,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      {
          Transition(cmdBuffer, *modelInput, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
          Transition(cmdBuffer, *answer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -393,7 +395,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
          Transition(cmdBuffer, EdgeCompressionVk::answer, VK_IMAGE_LAYOUT_GENERAL);
  
          if (replaceCorrection)
-@@ -2981,14 +3089,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2981,14 +3091,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                  // As on D3D12: no edge-loss correction against the unstyled picture while an input style is on
                  DlssNr::Spatial::MakeConstants(EdgeCompressionVk::Layout(),
                                                 replaceCorrection && !inputRestyled ? 103 : 102, guides, 1.0f, 1.0f),
@@ -410,7 +412,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..560b31ea3569b6393012be3afeb9e1de
          ordinaryAnswer = &EdgeCompressionVk::answer;
      }
  
-@@ -3308,6 +3416,20 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
+@@ -3308,6 +3418,20 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
      EvaluateAtSeamVk(cmd, params, instance, pd, device, false, rayReconstruction, applied);
  }
  
@@ -502,7 +504,7 @@ index 4300aa64f55eb878f648db71ef15f524becafe68..9f1ddca6324db54f9d21a732400209bd
  
  void LoadAnchors(const std::string& serialized)
 diff --git a/OptiScaler/dlssnr/DlssNr_Menu.cpp b/OptiScaler/dlssnr/DlssNr_Menu.cpp
-index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..91dbddd97ed572dc35e2bdd793d595a704e9fa69 100644
+index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a22f82b57 100644
 --- a/OptiScaler/dlssnr/DlssNr_Menu.cpp
 +++ b/OptiScaler/dlssnr/DlssNr_Menu.cpp
 @@ -81,6 +81,10 @@
@@ -534,7 +536,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..91dbddd97ed572dc35e2bdd793d595a7
      "Before Super Resolution: on the smaller picture; cheaper.\n"
 +#ifdef F5_LINUX
 +    "Finished Picture: after the game's effects and tone mapping, before its interface and before frame generation, "
-+    "which can stay on. It costs as much as After Super Resolution at the screen's size. Needs the game's DLSS and an "
++    "which can stay on. It costs as much as After Super Resolution at the screen's size. Needs an upscaler on and an "
 +    "SDR or HDR10 screen.\n"
 +    "With Ray Reconstruction, Finished Picture works too.";
 +#else
@@ -560,34 +562,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..91dbddd97ed572dc35e2bdd793d595a7
          else if (enabled)
              ImGui::TextUnformatted("Waiting for the upscaler to run.");
      }
-@@ -4506,6 +4521,10 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
-                                                 "Finished Picture" };
-         int placement = finishedPicture ? 2 : (beforeSr ? 1 : 0);
- 
-+#ifdef F5_LINUX
-+        const bool onlyFinished = F5Amd::On(); // the host calls F5 at the present alone
-+        ImGui::BeginDisabled(onlyFinished);
-+#endif
-         if (deferredActive)
-             ImGui::BeginDisabled();
-         if (Ui::Combo("NR Pass at", &placement, placementNames, IM_ARRAYSIZE(placementNames)))
-@@ -4517,8 +4536,15 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
-         }
-         if (deferredActive)
-             ImGui::EndDisabled();
-+#ifdef F5_LINUX
-+        ImGui::EndDisabled();
-+#endif
- 
-         HelpMarker(kPlacementHelp);
-+#ifdef F5_LINUX
-+        if (onlyFinished)
-+            ImGui::TextDisabled("On AMD cards NR always runs on the finished picture.");
-+#endif
- 
-         if (finishedPicture && enabled)
-         {
-@@ -4541,7 +4567,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -4541,7 +4556,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
          // placement -- progressive disclosure, same as every other mode-gated control in this file.
          if (finishedPicture)
          {
@@ -601,7 +576,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..91dbddd97ed572dc35e2bdd793d595a7
              {
                  config->DlssNrRunBeforeSr = beforeSr;
                  config->DlssNrDeferredDlss = false;
-@@ -6422,6 +6454,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6422,6 +6443,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
      if (runningPasses < 2)
          ImGui::TextDisabled("One pass: the settings for Pass 2 and up show when Model passes is 2 or more.");
  
@@ -624,7 +599,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..91dbddd97ed572dc35e2bdd793d595a7
      if (NrCard card("Pass 1", menuResScale); card.IsOpen())
      {
          int style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
-@@ -6514,6 +6562,59 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6514,6 +6551,59 @@ static void RenderPassesPage(Config* config, float menuResScale)
      // strength sliders, the input styles' Faces only and the per-region look, so it is not behind any of their
      // switches.
      const bool vulkanApi = State::Instance().api == API::Vulkan; // the Vulkan paths never run the model's mask
@@ -684,7 +659,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..91dbddd97ed572dc35e2bdd793d595a7
      if (NrCard card("Skin mask", menuResScale, false); card.IsOpen())
      {
          // The reader's setting is latched when it is first read (ModelTap::Enabled), so latch it here, before the
-@@ -6596,6 +6697,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6596,6 +6686,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
          if (preview)
              ImGui::TextDisabled("Preview shows: %s", inUse ? "the model's mask" : "the colour-based mask");
      }
@@ -736,7 +711,7 @@ index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997
 +#undef override
 +#endif
 diff --git a/OptiScaler/menu/menu_common.cpp b/OptiScaler/menu/menu_common.cpp
-index 8023616eb4c4bf7f6afabfb13943a3be1b834750..a96a04c1f8e13585f404aaad32a351cee32f7025 100644
+index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd338295cf33 100644
 --- a/OptiScaler/menu/menu_common.cpp
 +++ b/OptiScaler/menu/menu_common.cpp
 @@ -91,6 +91,9 @@
@@ -776,7 +751,28 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..a96a04c1f8e13585f404aaad32a351ce
      else if (currentFeature == nullptr || !currentFeature->IsInited())
      {
          if (upscalerFiles)
-@@ -8641,6 +8652,9 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -3820,11 +3831,17 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
+         {
+             ImGui::SeparatorText("FFX Settings");
+ 
+-            if (_ffxUpscalerIndex < 0)
++            // No versions are listed when this fork did not make the FSR context itself (Linux: the host runs FSR)
++            const int ffxVersions = (int) state.ffxUpscalerVersionNames.size();
++            if (_ffxUpscalerIndex < 0 || _ffxUpscalerIndex >= ffxVersions)
+                 _ffxUpscalerIndex = config->FfxUpscalerIndex.value_or_default();
++            if (_ffxUpscalerIndex < 0 || _ffxUpscalerIndex >= ffxVersions)
++                _ffxUpscalerIndex = 0;
++
++            if (ffxVersions == 0)
++                ImGui::TextWrapped("The game's own upscaler is running. Its settings are not available here.");
+ 
+-            if (currentBackend == Upscaler::FFX ||
+-                currentBackend == Upscaler::FFX_on12 && state.ffxUpscalerVersionNames.size() > 0)
++            if (ffxVersions > 0)
+             {
+                 ImGui::PushItemWidth(135.0f * menuResScale);
+ 
+@@ -8641,6 +8658,9 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              // AutoExposure is always enabled for XeSS with native Dx11
              bool autoExposureDisabled = state.api == API::DX11 && currentBackend == Upscaler::XeSS;
@@ -786,7 +782,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..a96a04c1f8e13585f404aaad32a351ce
              ImGui::BeginDisabled(autoExposureDisabled);
  
              if (bool autoExposure = currentFeature->AutoExposure(); Ui::Checkbox("Auto Exposure", &autoExposure))
-@@ -8651,7 +8665,11 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8651,7 +8671,11 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
              ShowResetButton(&config->AutoExposure, "R");
              ShowHelpMarker("Some Unreal Engine games need this\n\n"
                             "Try using if colours flickering or\n"
@@ -799,7 +795,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..a96a04c1f8e13585f404aaad32a351ce
  
              ImGui::EndDisabled();
  
-@@ -9637,7 +9655,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9637,7 +9661,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
              const auto folder = ThemesFolder();
              std::error_code error;
              std::filesystem::create_directories(folder, error);

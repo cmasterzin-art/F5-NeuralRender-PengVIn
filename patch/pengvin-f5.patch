@@ -181,8 +181,126 @@ index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5
      pengvin_hle::settings::install(pengvin_hle::settings::Settings {
          skip_bink: s.title.skip_bink,
          add_ons: s.title.add_ons,
+diff --git a/crates/pengvin-gpu/src/external.rs b/crates/pengvin-gpu/src/external.rs
+index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..7b58f2fa343c7d9cda5dea9587c89b787247425a 100644
+--- a/crates/pengvin-gpu/src/external.rs
++++ b/crates/pengvin-gpu/src/external.rs
+@@ -18,6 +18,7 @@ pub mod every;
+ pub mod fog;
+ mod fog_lay;
+ mod look;
++mod neural;
+ pub(crate) use fog_lay::lay as lay_fog;
+ pub mod dlss;
+ pub mod raw;
+@@ -303,6 +304,7 @@ pub fn upscale(
+     [color, depth, motion, output]: [*const c_void; 4],
+     [exposure, reactive, transparency]: [*const c_void; 3],
+     provider: crate::upscaler::Provider,
++    neural: Option<&dlss::Frame>,
+     run: impl FnOnce(&Upscale) -> bool,
+     after: impl FnOnce(&Upscale),
+ ) -> Result<bool, String> {
+@@ -367,14 +369,21 @@ pub fn upscale(
+     let reactive = optional(reactive, "reactive mask", &mask)?.map(|(_, image)| image);
+     let transparency = optional(transparency, "transparency and composition mask", &mask)?.map(|(_, image)| image);
+     let (out_va, out_img, destination) = texture(output).map_err(|e| format!("output: {e}"))?;
+-    let direct_ok = out_img.format == VK_E5B9G9R9_UFLOAT
++    let list = list.cast::<crate::object::Object>() as This;
++    let graphics = list::on_graphics_queue(list);
++    // F5 blits, and its passes are ordered by the graphics queue. DLSS on NVIDIA calls it by itself.
++    let neural = neural.filter(|_| graphics && crate::vk::f5::configured());
++    let edits = neural.is_some() && neural::edits_output();
++    let direct_ok = !edits
++        && out_img.format == VK_E5B9G9R9_UFLOAT
+         && provider == crate::upscaler::Provider::Fsr4
+         && destination.typed_storage_view().is_ok();
+     let pack = packs_rgb9e5(out_img.format, provider, direct_ok);
+     let mut conversion = None;
++    let mut ours = None;
+     let (written, ffx, output_view) = match out_img.format {
+-        VK_R16G16B16A16_SFLOAT => (out_img, FFX_R16G16B16A16_FLOAT, VK_NULL_HANDLE),
+-        VK_B10G11R11_UFLOAT => (out_img, FFX_R11G11B10_FLOAT, VK_NULL_HANDLE),
++        VK_R16G16B16A16_SFLOAT if !edits => (out_img, FFX_R16G16B16A16_FLOAT, VK_NULL_HANDLE),
++        VK_B10G11R11_UFLOAT if !edits => (out_img, FFX_R11G11B10_FLOAT, VK_NULL_HANDLE),
+         VK_E5B9G9R9_UFLOAT if !pack => (out_img, FFX_R9G9B9E5_SHAREDEXP, VK_NULL_HANDLE),
+         _ => {
+             let h = own_image(out_img.width, out_img.height, DXGI_R16G16B16A16_FLOAT, "the intermediate upscaler output")
+@@ -383,14 +392,13 @@ pub fn upscale(
+                 let packed = e5b9::Packed::new(&destination).map_err(|e| format!("output: {e}"))?;
+                 conversion = Some((h.clone(), packed));
+             }
++            ours = edits.then(|| h.clone());
+             (handle(&h), FFX_R16G16B16A16_FLOAT, h.typed_storage_view().unwrap_or(VK_NULL_HANDLE))
+         }
+     };
+     let output = image(&written, ffx, FFX_USAGE_UAV);
+     let fsr4 = provider == crate::upscaler::Provider::Fsr4;
+     let lights = steady::Lights::of(&color_source, exposure_source.as_ref(), fsr4);
+-    let list = list.cast::<crate::object::Object>() as This;
+-    let graphics = list::on_graphics_queue(list);
+     list::record_foreign(list, *b"UPSC", provider as u32, |cmd| {
+         let (color_source, color, color_repaired) = match lights {
+             Some(lights) => {
+@@ -416,12 +424,25 @@ pub fn upscale(
+         };
+         let hooked = run_pre_upscale_hooks(&args);
+         // Captures and frame generation still take the title's own.
+-        let (color, motion) = (args.color, args.motion);
++        let (color, motion, inputs) = (args.color, args.motion, args.inputs.clone());
++        let around = neural.and_then(|frame| {
++            neural::Around::ahead(&mut args, frame).unwrap_or_else(|why| {
++                neural::refused(&why);
++                None
++            })
++        });
+         if fsr4 {
+-            sanitize::record(&mut args, graphics, color_repaired && !hooked);
++            let repaired = color_repaired && !hooked && args.color.image == color.image;
++            sanitize::record(&mut args, graphics, repaired);
+         }
+         let ran = run(&args);
+-        (args.color, args.motion) = (color, motion);
++        if ran
++            && let (Some(around), Some(ours)) = (around, &ours)
++        {
++            // Without F5 the picture still goes on to the title.
++            around.after(cmd, ours).unwrap_or_else(|why| neural::refused(&why));
++        }
++        (args.color, args.motion, args.inputs) = (color, motion, inputs);
+         if ran && written.image != out_img.image {
+             if let Some((source, packed)) = &conversion {
+                 e5b9::record(cmd, source, packed)?;
+diff --git a/crates/pengvin-gpu/src/external/dlss.rs b/crates/pengvin-gpu/src/external/dlss.rs
+index d8f521d22b0792baad5277eb2ca9a04b0a2d8ba0..89f0dc10393356b4cf38f0483ab6ae7bfb75f296 100644
+--- a/crates/pengvin-gpu/src/external/dlss.rs
++++ b/crates/pengvin-gpu/src/external/dlss.rs
+@@ -386,6 +386,11 @@ impl Drop for Engine {
+     }
+ }
+ 
++/// NGX's feature flags for a FidelityFX context's, as `ngx` makes its features with.
++pub(super) fn feature_flags(context: u32) -> u32 {
++    ngx::flags(context) as u32
++}
++
+ /// The title's values of one upscaling that the engine takes.
+ #[derive(Clone, Copy, Debug)]
+ pub struct Frame {
+@@ -460,6 +465,11 @@ impl Upscaler {
+         })
+     }
+ 
++    /// NVIDIA's own DLSS calls F5 itself (`ngx`).
++    pub fn calls_f5(&self) -> bool {
++        matches!(self.sr, Resolution::Native(_))
++    }
++
+     pub fn needs_camera(&self) -> bool {
+         self.rr.is_some() || matches!(&self.sr, Resolution::Native(slot) if slot.needs_camera())
+     }
 diff --git a/crates/pengvin-gpu/src/external/dlss/ngx.rs b/crates/pengvin-gpu/src/external/dlss/ngx.rs
-index 2b0e6ffe8621e4058c1330af0518858993f528dd..b235627a1ec97645e77126f321ffb3e497589479 100644
+index 2b0e6ffe8621e4058c1330af0518858993f528dd..b359675e9a6b73c05dfea07cc5b2b5a9b199bb8b 100644
 --- a/crates/pengvin-gpu/src/external/dlss/ngx.rs
 +++ b/crates/pengvin-gpu/src/external/dlss/ngx.rs
 @@ -4,6 +4,7 @@ use super::{Active, Files, Frame, Image, Quality, RawFrame, RawImage, Upscale, g
@@ -229,7 +347,7 @@ index 2b0e6ffe8621e4058c1330af0518858993f528dd..b235627a1ec97645e77126f321ffb3e4
 +            frame_ms: frame.frame_ms,
 +            create_flags: desc.flags as u32,
 +            reset,
-+            reconstruction: reconstruction.is_some(),
++            kind: if reconstruction.is_some() { f5::Kind::Reconstruction } else { f5::Kind::Dlss },
 +        };
 +        let mut colour = inputs[0];
 +        // SAFETY: the inputs were just made readable, and this recording retains them.
@@ -280,11 +398,212 @@ index 2b0e6ffe8621e4058c1330af0518858993f528dd..b235627a1ec97645e77126f321ffb3e4
  fn view(raw: RawImage, image: Image) -> NgxImageViewInfoVk {
      NgxImageViewInfoVk {
          image_view: raw.view,
+diff --git a/crates/pengvin-gpu/src/external/neural.rs b/crates/pengvin-gpu/src/external/neural.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..49210f7943d73918ad375a4c863e30034fd6e72e
+--- /dev/null
++++ b/crates/pengvin-gpu/src/external/neural.rs
+@@ -0,0 +1,187 @@
++//! F5 around the upscalers `external::upscale` runs, as `dlss/ngx.rs` has it around NVIDIA's own DLSS: ahead of the
++//! upscaler on the picture it reads, and after it on the picture it wrote.
++use std::sync::Arc;
++
++use pengvin_probe::Mutex;
++
++use super::dlss::{Frame, feature_flags};
++use super::{DXGI_R16G16B16A16_FLOAT, FFX_R16G16B16A16_FLOAT, Upscale, fresh_image, handle, image};
++use crate::d3d12x::{backend, sync};
++use crate::vk::dlssg::{barrier, image_barrier, input_format};
++use crate::vk::f5;
++use crate::vk::ffi::*;
++use crate::vk::{NativeImage, VkContext, VkError};
++
++/// A view for what F5 does with one of the images.
++struct View {
++    ctx: &'static VkContext,
++    view: VkImageView,
++    usage: VkFlags,
++    of: Arc<NativeImage>,
++}
++
++impl Drop for View {
++    fn drop(&mut self) {
++        // SAFETY: every recording that uses the view holds it until the card is done.
++        unsafe { (self.ctx.dev.destroy_image_view)(self.ctx.device, self.view, std::ptr::null()) };
++    }
++}
++
++/// The views of the colour, depth and motion the upscaler reads, of its output, and F5's picture for the upscaler.
++static VIEWS: Mutex<[Option<Arc<View>>; 4]> = Mutex::new([const { None }; 4]);
++static PICTURE: Mutex<Option<Arc<NativeImage>>> = Mutex::new(None);
++
++fn view(ctx: &'static VkContext, slot: usize, of: &Arc<NativeImage>, format: VkFormat, aspect: VkFlags, usage: VkFlags) -> Result<Arc<View>, String> {
++    if of.effective_usage & usage != usage {
++        return Err(format!("an image lacks usage {usage:#x}"));
++    }
++    let kept = &mut VIEWS.lock().unwrap_or_else(|e| e.into_inner())[slot];
++    if let Some(view) = kept.as_ref().filter(|view| Arc::ptr_eq(&view.of, of) && view.usage == usage) {
++        return Ok(view.clone());
++    }
++    let wanted = VkImageViewUsageCreateInfo { sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, pNext: std::ptr::null(), usage };
++    let create = VkImageViewCreateInfo {
++        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++        pNext: (&raw const wanted).cast(),
++        flags: 0,
++        image: of.image,
++        viewType: VK_IMAGE_VIEW_TYPE_2D,
++        format,
++        components: VkComponentMapping::default(),
++        subresourceRange: VkImageSubresourceRange::whole(aspect, 1, 1),
++    };
++    let mut made = VK_NULL_HANDLE;
++    // SAFETY: a view of a live image, which it keeps.
++    VkError::check("F5's view", unsafe { (ctx.dev.create_image_view)(ctx.device, &create, std::ptr::null(), &mut made) })
++        .map_err(|why| why.to_string())?;
++    Ok(kept.insert(Arc::new(View { ctx, view: made, usage, of: of.clone() })).clone())
++}
++
++/// F5 edits the upscaler's output, which then has to be an image of ours. Not with its "Finished Picture".
++pub(super) fn edits_output() -> bool {
++    backend::get().is_some_and(|vk| vk.ctx.extensions.f5) && f5::enabled()
++}
++
++pub(super) fn refused(why: &str) {
++    static SAID: std::sync::Once = std::sync::Once::new();
++    SAID.call_once(|| tracing::warn!(why, "F5: it cannot run around this upscaler"));
++}
++
++pub(super) struct Around {
++    ctx: &'static VkContext,
++    upscale: f5::Upscale,
++    /// Depth and motion, which go to a read-only layout around F5.
++    guides: [(VkImage, VkImageSubresourceRange); 2],
++}
++
++impl Around {
++    /// Runs F5 ahead of the upscaler and puts its picture, if it made one, in `args`.
++    pub(super) fn ahead(args: &mut Upscale, frame: &Frame) -> Result<Option<Self>, String> {
++        let Some(ctx) = backend::get().map(|vk| vk.ctx).filter(|ctx| ctx.extensions.f5) else { return Ok(None) };
++        let [color, motion, depth] = args.inputs.clone().ok_or("the title's images are not known")?;
++        let sampled = |slot, of: &Arc<NativeImage>, format, aspect| -> Result<(Arc<View>, f5::Image), String> {
++            let view = view(ctx, slot, of, format, aspect, VK_IMAGE_USAGE_SAMPLED_BIT)?;
++            let seen = f5::Image { image: of.image, view: view.view, format, aspect, size: [of.desc.width, of.desc.height] };
++            Ok((view, seen))
++        };
++        if color.image != args.color.image {
++            return Err("the picture was replaced by an image that is not ours".into());
++        }
++        let (color_view, colour) = sampled(0, &color, color.format_info.vk_format, VK_IMAGE_ASPECT_COLOR_BIT)?;
++        let (format, aspect) = input_format(&args.depth.description).ok_or("the depth is of a kind not used")?;
++        let (depth_view, deep) = sampled(1, &depth, format, aspect)?;
++        let (motion_view, vectors) = sampled(2, &motion, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT)?;
++        sync::hold(args.cmd, [color_view, depth_view, motion_view]);
++        static SAID: std::sync::Once = std::sync::Once::new();
++        SAID.call_once(|| tracing::info!(render = ?frame.render, output = ?frame.output, colour = ?colour.format, on = f5::enabled(), "F5: it is called around the upscaler"));
++        let whole = |aspect| VkImageSubresourceRange::whole(aspect, 1, 1);
++        let stencil = if format == VK_FORMAT_D32_SFLOAT_S8_UINT { VK_IMAGE_ASPECT_STENCIL_BIT } else { 0 };
++        let mut around = Self {
++            ctx,
++            upscale: f5::Upscale {
++                before: true,
++                colour,
++                depth: deep,
++                motion: vectors,
++                render: frame.render,
++                output: frame.output,
++                motion_scale: frame.motion_scale,
++                jitter: frame.jitter,
++                pre_exposure: frame.pre_exposure,
++                frame_ms: frame.frame_ms,
++                create_flags: feature_flags(frame.context_flags),
++                reset: frame.reset,
++                kind: f5::Kind::Other,
++            },
++            guides: [(depth.image, whole(aspect | stencil)), (motion.image, whole(VK_IMAGE_ASPECT_COLOR_BIT))],
++        };
++        let read = [(color.image, whole(VK_IMAGE_ASPECT_COLOR_BIT))];
++        around.turn(args.cmd, &read, true);
++        // SAFETY: the inputs were just made readable, and this recording holds them.
++        let edited = unsafe { f5::upscale(ctx, args.cmd, &around.upscale) };
++        let taken = edited.map(|edited| take(ctx, args.cmd, &edited)).transpose();
++        around.turn(args.cmd, &read, false);
++        if let Some(picture) = taken? {
++            args.color = image(&handle(&picture), FFX_R16G16B16A16_FLOAT, 0);
++            args.inputs = Some([picture, motion, depth]);
++        }
++        around.upscale.before = false;
++        Ok(Some(around))
++    }
++
++    /// Runs F5 on the upscaler's output, `written`, an image of ours.
++    pub(super) fn after(mut self, cmd: VkCommandBuffer, written: &Arc<NativeImage>) -> Result<(), String> {
++        let (format, size) = (written.format_info.vk_format, [written.desc.width, written.desc.height]);
++        let usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
++        let view = view(self.ctx, 3, written, format, VK_IMAGE_ASPECT_COLOR_BIT, usage)?;
++        self.upscale.colour = f5::Image { image: written.image, view: view.view, format, aspect: VK_IMAGE_ASPECT_COLOR_BIT, size };
++        sync::hold(cmd, view);
++        self.turn(cmd, &[], true);
++        // SAFETY: as in `ahead`; the output stays in GENERAL.
++        unsafe { f5::upscale(self.ctx, cmd, &self.upscale) };
++        self.turn(cmd, &[], false);
++        Ok(())
++    }
++
++    fn turn(&self, cmd: VkCommandBuffer, more: &[(VkImage, VkImageSubresourceRange)], readable: bool) {
++        let (general, sampled) = (VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++        let (from, to) = if readable { (general, sampled) } else { (sampled, general) };
++        let changes: smallvec::SmallVec<[_; 3]> =
++            self.guides.iter().chain(more).map(|&(image, range)| image_barrier(image, range, from, to)).collect();
++        // The first barrier also orders F5 against what wrote or reads the pictures that stay in GENERAL.
++        sync::memory_barrier(cmd);
++        barrier(self.ctx, cmd, &changes);
++    }
++}
++
++/// F5's picture, in SHADER_READ_ONLY_OPTIMAL, in an image every upscaler here can read.
++fn take(ctx: &VkContext, cmd: VkCommandBuffer, edited: &f5::Image) -> Result<Arc<NativeImage>, String> {
++    let [width, height] = edited.size;
++    let picture = {
++        let kept = &mut *PICTURE.lock().unwrap_or_else(|e| e.into_inner());
++        match kept.as_ref().filter(|kept| [kept.desc.width, kept.desc.height] == edited.size) {
++            Some(kept) => kept.clone(),
++            None => kept.insert(fresh_image(width, height, DXGI_R16G16B16A16_FLOAT, "F5's picture for the upscaler").ok_or("no image for F5's picture")?).clone(),
++        }
++    };
++    sync::hold(cmd, picture.clone());
++    let layers = VkImageSubresourceLayers::single(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0);
++    let corners = [VkOffset3D::default(), VkOffset3D { x: width as i32, y: height as i32, z: 1 }];
++    let region = VkImageBlit2 {
++        sType: VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
++        pNext: std::ptr::null(),
++        srcSubresource: layers,
++        srcOffsets: corners,
++        dstSubresource: layers,
++        dstOffsets: corners,
++    };
++    let range = VkImageSubresourceRange::whole(VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
++    let (sampled, read) = (VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    sync::memory_barrier(cmd);
++    barrier(ctx, cmd, &[image_barrier(edited.image, range, sampled, read)]);
++    // SAFETY: the list is a graphics one, outside a render pass; both images live until it is done.
++    unsafe { ctx.blit_image(cmd, (edited.image, read), (picture.image, VK_IMAGE_LAYOUT_GENERAL), &region, VK_FILTER_NEAREST) };
++    barrier(ctx, cmd, &[image_barrier(edited.image, range, read, sampled)]);
++    sync::memory_barrier(cmd);
++    Ok(picture)
++}
 diff --git a/crates/pengvin-hle/src/modules/fidelityfx.rs b/crates/pengvin-hle/src/modules/fidelityfx.rs
-index 2564a90a04db798e6c89754e79e03d4875aa8344..89dadcb0e8efdf7f7c419c5c646fed61631b3d86 100644
+index 2564a90a04db798e6c89754e79e03d4875aa8344..b2ae9fddfca320f558cd0f9074d26e5d44916879 100644
 --- a/crates/pengvin-hle/src/modules/fidelityfx.rs
 +++ b/crates/pengvin-hle/src/modules/fidelityfx.rs
-@@ -1228,7 +1228,8 @@ fn prepare_generation(
+@@ -1126,6 +1126,7 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
+         [r(0), r(1), r(2), r(6)],
+         [r(3), r(4), r(5)],
+         if dlss.is_some() { pengvin_gpu::upscaler::Provider::Dlss } else { fsr },
++        dlss.as_ref().is_none_or(|upscaler| !upscaler.calls_f5()).then_some(&frame),
+         |u| {
+             if let Some(upscaler) = dlss.as_mut() {
+                 match upscaler.record(u, &frame) {
+@@ -1228,7 +1229,8 @@ fn prepare_generation(
      depth: &pengvin_gpu::external::Image,
      motion: &pengvin_gpu::external::Image,
  ) {
@@ -739,10 +1058,10 @@ index 0fa374c46d74a4971a0fb4e52d49de414e1fff50..aeed54173b92b7e2507bbbda46214bb7
          }
 diff --git a/crates/pengvin-vk/src/vk/f5.rs b/crates/pengvin-vk/src/vk/f5.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf1a8e235a
+index 0000000000000000000000000000000000000000..3a5a4bdd3ee97cc6eeebfbc088e0f3341e335c51
 --- /dev/null
 +++ b/crates/pengvin-vk/src/vk/f5.rs
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,416 @@
 +//! JanBlade's F5, built for Linux as `runtime/libf5.so`. It owns its settings, menu, passes and resources; the host
 +//! hands it the upscaler's images, where the NGX hooks do on Windows. The C side is `linux/f5_seam.h`.
 +use std::ffi::{CString, c_char, c_void};
@@ -828,6 +1147,15 @@ index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf
 +// `static_assert`ed to the same numbers in `linux/f5_amd.cpp`.
 +const _: () = assert!(size_of::<AmdHost>() == 96);
 +
++/// The upscaler of the title. The C side's `reconstruction`.
++#[derive(Clone, Copy)]
++pub enum Kind {
++    Dlss = 0,
++    Reconstruction = 1,
++    /// FSR, or a DLSS that is not NVIDIA's own.
++    Other = 2,
++}
++
 +/// One upscale of the title.
 +pub struct Upscale {
 +    /// Ahead of the upscaler `colour` is its input, in SHADER_READ_ONLY_OPTIMAL; after it, its output, in GENERAL.
@@ -843,7 +1171,7 @@ index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf
 +    pub frame_ms: f32,
 +    pub create_flags: u32,
 +    pub reset: bool,
-+    pub reconstruction: bool,
++    pub kind: Kind,
 +}
 +
 +struct Library {
@@ -855,7 +1183,7 @@ index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf
 +}
 +
 +static WANTED: AtomicBool = AtomicBool::new(false);
-+/// The network is DLSSNR-AMD's, and F5 always runs on the finished picture.
++/// The network is DLSSNR-AMD's.
 +static AMD: AtomicBool = AtomicBool::new(false);
 +/// The device F5 was last given DLSSNR-AMD's surroundings for.
 +static TOLD: AtomicU64 = AtomicU64::new(0);
@@ -980,7 +1308,7 @@ index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf
 +}
 +
 +/// F5's "Finished Picture": its network runs on the composed scene at the present, not at the upscaler.
-+/// The upscaler's first call loads the library; on AMD, where no upscaler calls F5, this does.
++/// The upscaler's first call loads the library; on AMD this may come first.
 +pub(super) fn finished() -> bool {
 +    let f5 = if AMD.load(Ordering::Acquire) { library() } else { LIBRARY.get().and_then(Option::as_ref) };
 +    // SAFETY: only reads F5's settings.
@@ -1026,7 +1354,7 @@ index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf
 +        frame_ms: u.frame_ms,
 +        create_flags: u.create_flags,
 +        reset: u.reset.into(),
-+        reconstruction: u.reconstruction.into(),
++        reconstruction: u.kind as u32,
 +        writes_without_format: 1,
 +        gpu_name,
 +        vendor: card.vendor,
@@ -1118,7 +1446,7 @@ index 0000000000000000000000000000000000000000..9de80bd366c6323831c653bb586dd6bf
 +            frame_ms: guides.frame_ms,
 +            create_flags: guides.create_flags,
 +            reset: guides.reset || gap,
-+            reconstruction: false,
++            kind: Kind::Dlss,
 +        };
 +        let mut unused = Image::default();
 +        // SAFETY: the presenter records outside a render pass and holds the guides and this session through the submission.

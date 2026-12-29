@@ -27,7 +27,7 @@ Já tem uma versão anterior do mod? Faça o mesmo com o ZIP novo. Suas opções
 
 ## AMD (primeiro teste)
 
-**Ninguém rodou isto numa placa AMD de verdade ainda.** O código só foi conferido com o driver Mesa da AMD simulando uma RX 7600, uma RX 7900 XTX e uma RX 9070 XT, o que não desenha nada. Espere problemas e salve o que estiver fazendo antes.
+**Ainda não houve quem visse o efeito funcionando numa placa AMD de verdade.** Até a 0.5.6 ele não tinha como funcionar: o F5 se desligava por falta de um arquivo que só existe em instalações NVIDIA, e abrir o menu fechava o jogo. A 0.5.8 corrige os dois. O código foi conferido com o driver Mesa da AMD simulando uma RX 7600, uma RX 7900 XTX e uma RX 9070 XT, o que não desenha nada. Espere problemas e salve o que estiver fazendo antes.
 
 Na AMD, o menu e os passes do F5 rodam em volta da rede do [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), de mochizuki0323, que o próprio PengVIn instala.
 
@@ -38,7 +38,8 @@ Na AMD, o menu e os passes do F5 rodam em volta da rede do [DLSSNR-AMD](https://
 
 O que muda em relação à NVIDIA:
 
-- O NR roda sempre na imagem final (**Finished Picture**), no tamanho da tela. Para ficar mais leve, use o Preset B, 1 passe e **Model resolution** menor.
+- Desde a 0.5.8, **NR Pass at** tem os três lugares. **Before** e **After Super Resolution** funcionam com o FSR e com o DLSS do PengVIn para AMD. Com o XeSS, use **Finished Picture**.
+- Ele começa em **After Super Resolution**. Para ficar mais leve, use **Before Super Resolution**, depois o Preset B, 1 passe e **Model resolution** menor.
 - Na primeira vez a rede demora para ser montada. Até lá a imagem fica como está, e o menu avisa.
 - **Memory**, **Skin texture** e a máscara de pele da rede não existem. A máscara de pele vai pela cor.
 - Os **Preset** A e B rodam os modelos que você instalou no PengVIn. Se faltar um, roda o outro.
