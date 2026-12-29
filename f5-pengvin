@@ -105,7 +105,7 @@ if [[ $acao == abrir ]]; then
     else
       if tem_f5 "$X/pengvin"; then
         janela --yes-label 'Reapply now' --no-label 'Open the previous version' --cancel-label 'Cancel' --yesnocancel \
-          'PengVIn was updated, so F5 has to be reapplied.'$'\n\n''This takes a few minutes. Your settings and mods stay as they are.'
+          'PengVIn or F5 was updated, so F5 has to be reapplied.'$'\n\n''This takes a few minutes. Your settings and mods stay as they are.'
       else
         janela --yesno 'PengVIn with F5 is not installed. Install it now?'$'\n\n''This takes a few minutes.' || exit 0
       fi
@@ -319,6 +319,8 @@ Categories=Game;
 StartupWMClass=pengvin
 Terminal=false
 E
+# KDE's menu may hold the shortcut's previous command, which skips the version check.
+! command -v kbuildsycoca6 >/dev/null || kbuildsycoca6 >>"$log" 2>&1 9>&- || true
 find "$F/logs" -name '*.log' -mtime +30 -delete
 barra_vai 100
 fim "Profile \"PengVIn with F5\" installed for ${rev:0:12}. Open it from your app menu; in game, Insert opens the F5 menu. The official PengVIn was not changed.$ressalva"

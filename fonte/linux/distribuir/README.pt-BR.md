@@ -34,17 +34,19 @@ O atualizador do PengVIn só atualiza a versão oficial e depois reabre essa, se
 
 ## Usar
 
-Abra **PengVIn with F5** no menu de aplicativos. No jogo, **Insert** abre o menu do F5. O PengVIn oficial continua como estava, e os jogos salvos são os mesmos.
+Abra **PengVIn with F5** no menu de aplicativos. O efeito já vem ligado: a opção **Neural Rendering** do próprio PengVIn não importa mais aqui. No jogo, **Insert** abre o menu do F5, e **Enable Neural Rendering** liga e desliga o efeito. O PengVIn oficial continua como estava, e os jogos salvos são os mesmos.
 
 - **NR Pass at** escolhe onde o efeito roda. **Before Super Resolution** é o mais leve. **After** e **Finished Picture** rodam no tamanho da tela e custam bem mais.
 - Ficou pesado? Use 1 passe, depois **Before Super Resolution**, depois **Model resolution** menor.
+- Ainda cintila? Aumente **Stability** (vem em 0,60), logo acima de **Pass 1**. Se coisas rápidas ficarem borradas, diminua.
+- **Image > Override** e **Sharpness** dão nitidez ao resultado. Comece em 0,3 ou 0,4: a nitidez também traz de volta um pouco da cintilância.
 - Pele com manchas? Baixe **Skin Structure** e **Local Structure** para 1.
 
 ## O que ainda não se sabe
 
 - Se funciona e com que velocidade em qualquer placa que não seja a RTX 5070. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
-- **Finished Picture** é novo e ainda não foi testado dentro do jogo.
 - A saída em monitor HDR não foi testada.
+- **Fake HDR**, na aba Image, ainda não faz nada no Linux.
 - Optical F5Low, Superior Scaling com DLSS privado e "Run the model before Super Resolution" não existem no Linux.
 
 ## Relatar um problema

@@ -1,8 +1,28 @@
 diff --git a/OptiScaler/Config.cpp b/OptiScaler/Config.cpp
-index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..b73287a775618f82c4223962a01a18f5a2e228ae 100644
+index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..51c70043fa62daed1b231d7a86f0ff1611b25481 100644
 --- a/OptiScaler/Config.cpp
 +++ b/OptiScaler/Config.cpp
-@@ -3348,7 +3348,7 @@ bool Config::SaveIni()
+@@ -1521,6 +1521,9 @@ void Config::ReadDlssNr()
+     DlssNrKernelSet.set_from_config(readString("DlssNr", "KernelSet"));
+     DlssNrKernelRegEditing.set_from_config(readBool("DlssNr", "KernelRegEditing"));
+     DlssNrIntensity.set_from_config(readFloat("DlssNr", "Intensity"));
++#ifdef F5_LINUX
++    DlssNrStability.set_from_config(readFloat("DlssNr", "Stability"));
++#endif
+     DlssNrStyle.set_from_config(readUInt("DlssNr", "Style"));
+     DlssNrPass2Preset.set_from_config(readUInt("DlssNr", "Pass2Preset"));
+     DlssNrPass2Style.set_from_config(readUInt("DlssNr", "Pass2Style"));
+@@ -1864,6 +1867,9 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
+     out.SetValue("DlssNr", "KernelSet", c.DlssNrKernelSet.value_for_config_or("").c_str());
+     out.SetValue("DlssNr", "KernelRegEditing", GetBoolValue(c.DlssNrKernelRegEditing.value_for_config()).c_str());
+     out.SetValue("DlssNr", "Intensity", GetFloatValue(c.DlssNrIntensity.value_for_config()).c_str());
++#ifdef F5_LINUX
++    out.SetValue("DlssNr", "Stability", GetFloatValue(c.DlssNrStability.value_for_config()).c_str());
++#endif
+     out.SetValue("DlssNr", "Style", GetIntValue(c.DlssNrStyle.value_for_config()).c_str());
+     out.SetValue("DlssNr", "Pass2Preset",
+                  GetIntValue(c.DlssNrPass2Preset.value_for_config()).c_str());
+@@ -3348,7 +3354,7 @@ bool Config::SaveIni()
  
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
  
@@ -11,7 +31,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..b73287a775618f82c4223962a01a18f5
          return false;
  
      savedDlssNr = DlssNrSnapshot();
-@@ -3366,7 +3366,7 @@ bool Config::SaveXeFG()
+@@ -3366,7 +3372,7 @@ bool Config::SaveXeFG()
      auto pathWStr = absoluteFileName.wstring();
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
  
@@ -20,7 +40,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..b73287a775618f82c4223962a01a18f5
  }
  
  std::optional<std::string> Config::GetRawValue(const char* section, const char* key)
-@@ -3398,7 +3398,7 @@ bool Config::SaveRawValues()
+@@ -3398,7 +3404,7 @@ bool Config::SaveRawValues()
  
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(absoluteFileName.wstring()));
  
@@ -29,6 +49,32 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..b73287a775618f82c4223962a01a18f5
  }
  
  void Config::CheckUpscalerFiles()
+diff --git a/OptiScaler/Config.h b/OptiScaler/Config.h
+index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..39f8cfc0381285cdcbc05b70fb4610b5ee51e84f 100644
+--- a/OptiScaler/Config.h
++++ b/OptiScaler/Config.h
+@@ -300,7 +300,11 @@ class Config
+     // --- DLSS 5 Neural Rendering (OptiScaler/dlssnr) --- removable as one block -----------------
+     // DLSS Neural Rendering: a detail-synthesis pass over the upscaler's output. Off by default -- it is
+     // an undocumented feature driven directly through its snippet, not something NVIDIA exposes.
++#ifdef F5_LINUX
++    CustomOptional<bool> DlssNrEnabled { true }; // what the profile with F5 is installed for
++#else
+     CustomOptional<bool> DlssNrEnabled { false };
++#endif
+     // Run the NR pass on the upscaler's colour input, at render resolution, immediately before SR.
+     // Off preserves the v0.2.0 post-upscale placement. Ray Reconstruction already denoises the frame
+     // before either NR seam runs, so this has no effect while RR is active -- RR always forces
+@@ -410,6 +414,9 @@ class Config
+     // still runs when chosen.
+     CustomOptional<bool> DlssNrKernelRegEditing { false };
+     CustomOptional<float> DlssNrIntensity { 1.0f };
++#ifdef F5_LINUX
++    CustomOptional<float> DlssNrStability { 0.6f }; // linux/steady.comp
++#endif
+     // 0 default (standard), 1 natural, 2 cinematic -- the model's own processing profiles.
+     CustomOptional<uint32_t> DlssNrStyle { 0 };
+     // Optional per-pass model profiles. Pass 1 uses Preset/Style above; an absent override inherits
 diff --git a/OptiScaler/NVNGX_Parameter.cpp b/OptiScaler/NVNGX_Parameter.cpp
 index 2580d5bf709d569c98a3d132b0255aa33ec52482..dc190b1388accb02440534694c3afe7a687a0a0b 100644
 --- a/OptiScaler/NVNGX_Parameter.cpp
@@ -291,10 +337,20 @@ index 6cd43d248c720109ea2c0d63549d057de3236f2b..56eb05f2b9d3ca80acd73f7f3196f579
          {
              auto P = [&](const char* name) { return (void*) GetProcAddress(dll, name); };
 diff --git a/OptiScaler/dlssnr/DlssNr_Menu.cpp b/OptiScaler/dlssnr/DlssNr_Menu.cpp
-index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..0e7fd429024d0bcd72d40d81fa3da8f5d371f9a6 100644
+index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..ff72c56d9a5b5e37730ceb6c9b13ef61df295701 100644
 --- a/OptiScaler/dlssnr/DlssNr_Menu.cpp
 +++ b/OptiScaler/dlssnr/DlssNr_Menu.cpp
-@@ -2251,6 +2251,12 @@ static const char* const kPlacementHelp =
+@@ -81,6 +81,9 @@
+ #include <cstring>
+ #include <cwctype>
+ #include <filesystem>
++#ifdef F5_LINUX
++#include "f5_host.h"
++#endif
+ 
+ namespace DlssNr
+ {
+@@ -2251,6 +2254,12 @@ static const char* const kPlacementHelp =
      "Where NR runs.\n"
      "After Super Resolution (default): on the upscaled picture.\n"
      "Before Super Resolution: on the smaller picture; cheaper.\n"
@@ -307,7 +363,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..0e7fd429024d0bcd72d40d81fa3da8f5
      "Finished Picture: after the game's effects; may help green noise, but also changes HUD and menus "
      "(DirectX 12, DirectX 11 without OptiScaler's frame generation, and native Vulkan; not on dxvk). "
      "On DirectX 12, with native Streamline 2 frame generation and a "
-@@ -2260,6 +2266,7 @@ static const char* const kPlacementHelp =
+@@ -2260,6 +2269,7 @@ static const char* const kPlacementHelp =
      "through dxvk, the Vulkan frame generation bridge, or a screen in HLG, Display P3 or "
      "A2R10G10B10.\n"
      "With Ray Reconstruction, NR always runs after.";
@@ -315,7 +371,18 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..0e7fd429024d0bcd72d40d81fa3da8f5
  
  static const char* const kModelResolutionHelp =
      "Size NR works at, relative to its input. Lower: faster, less fine detail. Above 100%: costs more. "
-@@ -4541,7 +4548,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -2400,6 +2410,10 @@ static void RenderRunningStatus(Config* config, const NrCommon& nr)
+             const std::string status = DlssNr::FinishedPictureStatus();
+             ImGui::TextWrapped("%s", status.empty() ? "Waiting for a finished picture." : status.c_str());
+         }
++#ifdef F5_LINUX
++        else if (enabled && !F5Host::Called())
++            ImGui::TextWrapped("%s", F5Host::NotCalled);
++#endif
+         else if (enabled)
+             ImGui::TextUnformatted("Waiting for the upscaler to run.");
+     }
+@@ -4541,7 +4555,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
          // placement -- progressive disclosure, same as every other mode-gated control in this file.
          if (finishedPicture)
          {
@@ -329,6 +396,20 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..0e7fd429024d0bcd72d40d81fa3da8f5
              {
                  config->DlssNrRunBeforeSr = beforeSr;
                  config->DlssNrDeferredDlss = false;
+@@ -6422,6 +6442,13 @@ static void RenderPassesPage(Config* config, float menuResScale)
+     if (runningPasses < 2)
+         ImGui::TextDisabled("One pass: the settings for Pass 2 and up show when Model passes is 2 or more.");
+ 
++#ifdef F5_LINUX
++    if (float stability = config->DlssNrStability.value_or_default(); Ui::SliderFloat("Stability", &stability, 0.0f, 1.0f, "%.2f"))
++        config->DlssNrStability = std::clamp(stability, 0.0f, 1.0f);
++    HelpMarker("Reduces shimmer: blends the finished picture with the last one, moved along the game's motion. Runs after "
++               "every pass, before Sharpness.\nHigher: steadier, may soften things that move without motion vectors. 0: "
++               "off. Default: 0.60.");
++#endif
+     if (NrCard card("Pass 1", menuResScale); card.IsOpen())
+     {
+         int style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
 diff --git a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl b/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
 index d6867c1f2b65173a8710340d199e2152df11cb99..847f5f87b6949b3fbe6ec70ecf257a823733a06e 100644
 --- a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
@@ -373,10 +454,20 @@ index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997
 +#undef override
 +#endif
 diff --git a/OptiScaler/menu/menu_common.cpp b/OptiScaler/menu/menu_common.cpp
-index 8023616eb4c4bf7f6afabfb13943a3be1b834750..8e71779cf1d84f7b985a804f5c62767163aae1d5 100644
+index 8023616eb4c4bf7f6afabfb13943a3be1b834750..188568879af641b1b6d8386656aaf4eaa6271c18 100644
 --- a/OptiScaler/menu/menu_common.cpp
 +++ b/OptiScaler/menu/menu_common.cpp
-@@ -454,9 +454,9 @@ struct FsExistsCache
+@@ -91,6 +91,9 @@
+ #include <menu/MenuCard.h>
+ #include <menu/FgStatusRule.h>
+ #include <framegen/OpticalMotionFg_Dx12.h>
++#ifdef F5_LINUX
++#include "f5_host.h"
++#endif
+ 
+ enum class UiTargetMode
+ {
+@@ -454,9 +457,9 @@ struct FsExistsCache
      bool Get(const std::filesystem::path& path)
      {
          auto now = std::chrono::steady_clock::now();
@@ -388,7 +479,22 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..8e71779cf1d84f7b985a804f5c627671
              cached = std::filesystem::exists(path);
              nextRefresh = now + interval;
          }
-@@ -9637,7 +9637,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -3502,6 +3505,14 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
+     {
+         // Drawn by DlssNr::RenderHeaderBanner.
+     }
++#ifdef F5_LINUX
++    else if (!F5Host::Called())
++    {
++        ImGui::PushStyleColor(ImGuiCol_Text, MenuStyle::Warn(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f))));
++        ImGui::TextWrapped("%s", F5Host::NotCalled);
++        ImGui::PopStyleColor();
++    }
++#endif
+     else if (currentFeature == nullptr || !currentFeature->IsInited())
+     {
+         if (upscalerFiles)
+@@ -9637,7 +9648,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
              const auto folder = ThemesFolder();
              std::error_code error;
              std::filesystem::create_directories(folder, error);

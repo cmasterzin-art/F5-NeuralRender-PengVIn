@@ -4,6 +4,7 @@
 #include <Logger.h>
 #include <Util.h>
 #include <nvsdk_ngx_vk.h>
+#include "f5_host.h"
 #include "f5_model.h"
 #include "model/nvk_model.hpp"
 #include <atomic>
@@ -18,6 +19,7 @@ const auto& InfoOf(void* r) { return static_cast<NVSDK_NGX_Resource_VK*>(r)->Res
 
 std::filesystem::path F5Host::ModelRoot() { if (const char* e = getenv("F5_MODEL"); e && *e == '/') return e; return g_root.empty() ? Util::DllPath().parent_path() / "neural" : g_root; }
 void F5Host::SetModelRoot(const std::filesystem::path& p) { g_root = p; }
+bool F5Host::Called() { return !g_root.empty(); }
 void F5Host::SetTitleMotion(const TitleMotion& m) { g_title = m; }
 F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_resets, g_features }; }
 

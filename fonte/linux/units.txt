@@ -22,6 +22,7 @@ include/imgui/misc/freetype/imgui_freetype.cpp
 ../../../linux/resources.cpp
 ../../../linux/seam.cpp
 ../../../linux/meter.cpp
+../../../linux/steady.cpp
 ../../../linux/specials.cpp
 ../../../linux/Util_linux.cpp
 menu/i18n.cpp

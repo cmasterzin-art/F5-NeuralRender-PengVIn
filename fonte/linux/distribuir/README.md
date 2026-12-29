@@ -34,18 +34,20 @@ PengVIn's updater only updates the official build, and then reopens that one, wi
 
 ## Use
 
-Open **PengVIn with F5** from your app menu. In game, **Insert** opens the F5 menu. Your official PengVIn stays as it was, and your saves are shared.
+Open **PengVIn with F5** from your app menu. The effect is on from the start: PengVIn's own **Neural Rendering** switch no longer matters here. In game, **Insert** opens the F5 menu, where **Enable Neural Rendering** turns the effect on and off. Your official PengVIn stays as it was, and your saves are shared.
 
 - **NR Pass at** chooses where the effect runs. **Before Super Resolution** is the lightest. **After** and **Finished Picture** run at screen size and cost much more.
 - Too slow? Use 1 pass, then **Before Super Resolution**, then a lower **Model resolution**.
+- Still shimmering? Raise **Stability** (0.60 by default), just above **Pass 1**. If fast-moving things look soft, lower it.
+- **Image > Override** and **Sharpness** sharpen the result. Start at 0.3 or 0.4: sharpening also brings back some shimmer.
 - Blotchy skin? Lower **Skin Structure** and **Local Structure** to 1.
 
 ## Known gaps
 
 - Whether it works, and how fast, on anything other than the RTX 5070.
-- **Finished Picture** is new and has not been tested in game yet.
 - Output to an HDR display has not been tested.
-- There is still some light flickering.
+- There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
+- **Fake HDR** in the Image tab does nothing on Linux yet.
 - Optical F5Low, Superior Scaling with a private DLSS and "Run the model before Super Resolution" are not available on Linux.
 
 ## Report a problem

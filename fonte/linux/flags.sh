@@ -1,4 +1,4 @@
-R=$HOME/.local/share/PengVIn-F5; U=$R/upstream/f5
+R=$(realpath "$(dirname "${BASH_SOURCE[0]}")/..");  U=$R/upstream/f5
 F5FLAGS=(-DF5_POINTER_X=1 -DF5_POINTER_Y=1 -std=c++23 -fPIC -fms-extensions -fdeclspec -w -DF5_LINUX -I$R/linux/win -I$R/linux -I$R/linux/gen -I$U/OptiScaler -I$U/OptiScaler/include
  -I$U/external/spdlog/include -I$U/external/simpleini -I$U/external/unordered_dense/include -I$U/external/magic_enum/include/magic_enum
  -I$U/external/nvapi -I$U/external/xess/inc/xess -I$U/external/xess/inc/xell -I$U/external/xess/inc/xess_fg -I$U/external/RmlUi/Include -I$U/external/lunasvg/include -I$U/external/lunasvg/plutovg/include -I$U/external/nvngx_dlss_sdk -I$U/external/streamline -I$U/external/streamline1 -I$U/external/vulkan/include -I$U/external/nlohmann -I$U/external/freetype -I$U/external/FidelityFX-SDK/ffx-api/include/ffx_api -I$U/external/FidelityFX-SDK/ffx-api/include -I$U/external/FidelityFX-SDK/sdk/include)

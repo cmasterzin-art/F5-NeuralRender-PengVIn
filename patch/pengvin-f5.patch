@@ -1,8 +1,8 @@
 diff --git a/apps/pengvin/src/gui/mod.rs b/apps/pengvin/src/gui/mod.rs
-index 4207f8c39a966dbccef5d52de1c14512b77079d6..1fdc6271a10931cd5fb89e373b1895b043077f95 100644
+index 694200db0b75994b561d5c27a773ea61eb32062a..0a5e97d70e7a710e3b12e18b8f03fb983b1e6a8c 100644
 --- a/apps/pengvin/src/gui/mod.rs
 +++ b/apps/pengvin/src/gui/mod.rs
-@@ -844,7 +844,7 @@ impl App {
+@@ -858,7 +858,7 @@ impl App {
              self.app().set_steps_installed(0);
              return self.app().set_steps(view::model(Vec::new()));
          };
@@ -43,7 +43,7 @@ index 6b014e4d9594cb06c66c2686f351f5c60be72d3d..5d9c51154726c2f94b09e46907cabbe4
              (settings.driver.gpu, loaded.driver.clone())
          };
 diff --git a/apps/pengvin/src/gui/view.rs b/apps/pengvin/src/gui/view.rs
-index ae4c7486eeef84470a544f03c82ae69d1c8728f5..bd7151a953135013ce4dcf4e193d8cfab9fdde7b 100644
+index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..9f5adf645eb3990e270b8a1f2a914a6560916d4f 100644
 --- a/apps/pengvin/src/gui/view.rs
 +++ b/apps/pengvin/src/gui/view.rs
 @@ -46,6 +46,8 @@ pub struct Loaded {
@@ -89,14 +89,14 @@ index ae4c7486eeef84470a544f03c82ae69d1c8728f5..bd7151a953135013ce4dcf4e193d8cfa
      use crate::settings::{FrameGeneration, NeuralLayers, NeuralModel};
      let display = &resolved.settings.display;
      let fsr_path = resolved.settings.paths.fsr4();
-@@ -285,6 +292,7 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
+@@ -284,6 +291,7 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
+     let fsr_paces = display.fsr_paced || fsr_motion_on || mfg || display.hud;
      entries.retain(|entry| match entry.key.as_str() {
          key if layout::find(key).is_some_and(|(row, _)| row.ui == layout::Ui::Hidden) => false,
-         shared::NEURAL_RENDERING => true,
 +        key if f5 && key.starts_with("display.neural_") => false,
+         shared::NEURAL_RENDERING => true,
          shared::NEURAL_MODEL => display.neural_rendering && neural_model.is_some() && NeuralModel::ALL.iter().filter(|model| neural.as_ref().is_some_and(|install| model.installed(install.models))).count() > 1,
          shared::NEURAL_LAYERS => adjustable && neural_model.is_some_and(NeuralModel::optimized),
-         shared::NEURAL_STYLE_GRADE => adjustable && display.neural_style != settings::NeuralStyle::Standard,
 @@ -348,6 +356,9 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
                  }
                  entry.shape = Shape::Choice { options, open: true };
@@ -133,11 +133,43 @@ index 9e2787ecf01120ed526ccad8532d47210d3f8299..f1bd208013cebaf6e84668e0955fe19f
      super::shared::neural_issue(supported, installed)
  }
  
+diff --git a/apps/pengvin/src/pengvin_menu/page/tabs.rs b/apps/pengvin/src/pengvin_menu/page/tabs.rs
+index ebc8c529beeed0016cf2909763f462e9583eb199..66e5c689721fe7d7ff0b81742cadf311e13784ef 100644
+--- a/apps/pengvin/src/pengvin_menu/page/tabs.rs
++++ b/apps/pengvin/src/pengvin_menu/page/tabs.rs
+@@ -667,7 +667,7 @@ unsafe fn push_layout(base: usize, items: usize, group: &str) {
+         if keys.is_empty() {
+             continue;
+         }
+-        if keys.first() == Some(&shared::NEURAL_RENDERING) && !draft::neural_rendering() && !gpu_caps::neural_gpu() {
++        if keys.first() == Some(&shared::NEURAL_RENDERING) && (pengvin_gpu::vk::f5::configured() || !draft::neural_rendering() && !gpu_caps::neural_gpu()) {
+             continue;
+         }
+         let section = unsafe { open_section(base, items, H_SECTION + index as u32, order) };
 diff --git a/apps/pengvin/src/settings.rs b/apps/pengvin/src/settings.rs
-index 4913a15b16d77f39ebb62a7645d4fa3813dc7d9d..eab1b9904edea4e67a7d5e9c23794a547e34f278 100644
+index 7b54c351a3f1032d76e2d3a9526720989ca09693..5f4b68179ccb4c99b1a689c314681f6101bf7b86 100644
 --- a/apps/pengvin/src/settings.rs
 +++ b/apps/pengvin/src/settings.rs
-@@ -3123,6 +3123,10 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
+@@ -3084,7 +3084,7 @@ pub(crate) fn switched(settings: &Settings, driver: &crate::run::driver::Driver,
+ }
+ 
+ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool) {
+-    let s = settings.clone();
++    let mut s = settings.clone();
+     let output = match s.display.output {
+         Some(Output::Size(w, h)) => Some((w, h)),
+         _ => None,
+@@ -3106,6 +3106,9 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
+     });
+     let gpus = crate::run::driver::gpus();
+     let driver = crate::run::driver::Driver::choose(&s, &gpus);
++    // F5's own menu has the switch: with F5 in place this one is always on, whatever was saved.
++    let f5 = driver.mesa(&s) == Some(pengvin_core::mesa::Driver::Nvk) && pengvin_gpu::vk::f5::installed();
++    s.display.neural_rendering |= f5;
+     let dlss = (s.display.upscaler == Upscaler::Dlss || s.live_upscaling()).then(|| driver.dlss_files(&s, &gpus));
+     let gpu = gpu_settings(&s, decided, &driver, dlss.as_ref());
+     let (mut runtime, title, fly) = session_settings(&s);
+@@ -3129,6 +3132,10 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
          s.display.neural_layers as i32,
          s.display.neural_controls(),
      );
@@ -323,7 +355,7 @@ index 0ba38f3c82dd495285441cd06285e983a5feb336..bb8713234a8a8bba10c178778fcc1cef
              &properties.properties,
              driver.driver_id.as_raw() as u32,
 diff --git a/crates/pengvin-vk/src/vk/dlssg.rs b/crates/pengvin-vk/src/vk/dlssg.rs
-index a5775709f7b93f83993940c14324d900f10241eb..30572d9fb08b244333c173484c283bea42fff68c 100644
+index 037015dc4354f44ecba26d141f51a2be0aac42fe..cfd89cb6dae1b491d24427f8736258ff2563a218 100644
 --- a/crates/pengvin-vk/src/vk/dlssg.rs
 +++ b/crates/pengvin-vk/src/vk/dlssg.rs
 @@ -1234,8 +1234,8 @@ pub fn prepare(
@@ -982,7 +1014,7 @@ index 40222428acfe8c3ba51d0e039f871e84ae92cd89..78112e38da08d5d334cf029b592dfdc5
  pub mod ffi;
  pub mod frame_pacer;
 diff --git a/crates/pengvin-vk/src/vk/swapchain.rs b/crates/pengvin-vk/src/vk/swapchain.rs
-index 8f479fb8741b335c79e109802c63b59c0a67bd86..cb3f4704271c01b3a8ed238776c37fc8614ab5e7 100644
+index d54fadb082e3023d5d8a0ed99431ce171b66774b..2a0815b5e084cbe9745910144030e0a7fa52e4f2 100644
 --- a/crates/pengvin-vk/src/vk/swapchain.rs
 +++ b/crates/pengvin-vk/src/vk/swapchain.rs
 @@ -309,7 +309,7 @@ struct FrameSlot {
@@ -994,7 +1026,7 @@ index 8f479fb8741b335c79e109802c63b59c0a67bd86..cb3f4704271c01b3a8ed238776c37fc8
  }
  
  impl FrameSlot {
-@@ -1420,7 +1420,7 @@ impl SwapchainPresenter {
+@@ -1427,7 +1427,7 @@ impl SwapchainPresenter {
          if let Some(leading) = lead.as_deref_mut() {
              let plain = !self.needs_recreate
                  && self.dlssg.is_none()
@@ -1003,7 +1035,7 @@ index 8f479fb8741b335c79e109802c63b59c0a67bd86..cb3f4704271c01b3a8ed238776c37fc8
              if !plain {
                  leading.alone();
                  lead = None;
-@@ -1602,7 +1602,7 @@ impl SwapchainPresenter {
+@@ -1610,7 +1610,7 @@ impl SwapchainPresenter {
              }
              Some(over)
          });
@@ -1012,7 +1044,7 @@ index 8f479fb8741b335c79e109802c63b59c0a67bd86..cb3f4704271c01b3a8ed238776c37fc8
              if requested && split.is_some() && session.ready(&mut self.neural_build, self.ctx) {
                  Some(session)
              } else {
-@@ -1610,8 +1610,10 @@ impl SwapchainPresenter {
+@@ -1618,8 +1618,10 @@ impl SwapchainPresenter {
                  None
              }
          });
