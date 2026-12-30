@@ -14,11 +14,13 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <vulkan/vulkan.h>
 #include "planner.hpp"
 #include "../f5_memory.h"
+#include "../amd/f5_net.h"
 #define OK(x)                                                                  \
   do {                                                                         \
     VkResult result = (x);                                                     \
@@ -35,9 +37,9 @@ struct F5Motion { VkImage image{}; VkFormat format{}; unsigned width{}, height{}
 
 // A buffer in video memory, addressed in words; `seen`: the CPU can write it.
 struct Memory {
-  VkDevice d{}; VkBuffer buf{}; VkDeviceMemory m{}; uint32_t *host{}; VkDeviceAddress p{};
-  int make(VkDevice device, VkPhysicalDevice gpu, uint64_t words, bool seen = true) {
-    d = device;
+  VkDevice d{}; VkBuffer buf{}; VkDeviceMemory m{}; uint32_t *host{}; VkDeviceAddress p{}; uint32_t type{};
+  int make(VkDevice device, VkPhysicalDevice gpu, uint64_t words, bool seen = true, const char *what = "") {
+    d = device; F5Memory::what = what;
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bc.size = words * 4;
     bc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -47,7 +49,7 @@ struct Memory {
     const unsigned flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | (seen ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0);
     uint32_t k = 0;
     while (k < mem.memoryTypeCount && !((req.memoryTypeBits >> k & 1) && (mem.memoryTypes[k].propertyFlags & flags) == flags)) ++k;
-    if (k == mem.memoryTypeCount) return 3;
+    if (k == mem.memoryTypeCount) return 3; type = k;
     OK(F5Memory::Take(d, req.size, k, &m)); // no alignment beyond the memory's own: every block starts one
     OK(vkBindBufferMemory(d, buf, m, 0));
     if (seen) OK(vkMapMemory(d, m, 0, VK_WHOLE_SIZE, 0, (void **)&host));
@@ -59,25 +61,37 @@ struct Memory {
   Memory(const Memory &) = delete;
   ~Memory() { if (host) vkUnmapMemory(d, m); if (buf) vkDestroyBuffer(d, buf, nullptr); if (m) F5Memory::Give(d, m); }
 };
-// The network's constants and working memory, one for up to three passes. A run needs the working memory to itself. Cut in
-// slices it takes that many frames, so the passes take turns: with N of them each gets a new answer about every
-// N * slices frames and follows the motion vectors in between. Uncut, every pass runs in every frame.
 // The weights, one copy per device for every size and pass.
 struct WeightsOf : Memory {};
-// One size of the network: its layout, index tables and working memory, shared by the passes of that size, which run one after the other.
-struct Sized {
-  Planner plan; Memory tables, work, skin; bool noise = false; int turn = 0; bool skinHeld = false; float structure = 1; // skin: the tokens of the first pass's mask, which every pass follows
+// What only a run needs, and the runs of a frame's passes come one after the other: one for all of them, whichever network each has. Nothing in
+// `work` outlives a run, so the executor's pictures that hold nothing across one lie in it too, behind the scene (F5Host::GroundOf).
+struct Ground {
+  std::unique_ptr<Memory> work; uint64_t words = 0;
+  bool need(VkDevice d, VkPhysicalDevice gpu, uint64_t n) { // while the card is idle
+    if (n <= words) return true;
+    work.reset(); words = 0; auto m = std::make_unique<Memory>(); if (m->make(d, gpu, n, false, "work")) return false;
+    work = std::move(m); words = n; return true;
+  }
   std::unique_ptr<Memory> guides; uint64_t guideWords = 0; // this frame's motion, then its depth: as large as they come, made when they do
+  unsigned long long guided = ~0ull; bool held = false; // the frame they are of; whether there was room
   std::vector<std::pair<std::unique_ptr<Memory>, int>> old; // outgrown ones, for as many more runs as the card may still be reading them
   bool room(VkDevice d, VkPhysicalDevice gpu, uint64_t words) {
     std::erase_if(old, [](auto &o) { return --o.second < 0; });
     if (words <= guideWords) return true;
     if (guides) old.emplace_back(std::move(guides), 32);
-    guides = std::make_unique<Memory>(); guideWords = guides->make(d, gpu, words, false) ? 0 : words;
+    guides = std::make_unique<Memory>(); guideWords = guides->make(d, gpu, words, false, "guides") ? 0 : words;
     if (!guideWords) guides.reset();
     return guideWords != 0;
   }
+};
+// One size of a network: its layout and index tables, shared by the passes of that size.
+struct Sized {
+  Planner plan; Memory tables, skin; std::shared_ptr<Ground> ground; int turn = 0; bool skinHeld = false; float structure = 1; // skin: the tokens of the first pass's mask, which every pass follows
+  // On AMD the network itself is F5's library over DLSSNR-AMD's kernels (linux/amd); everything around it is the same.
+  struct Body { void *net = nullptr; const F5NetApi *call = nullptr; F5NetShape shape{sizeof(F5NetShape)}; Memory tokens; ~Body() { if (net) call->drop(net); } };
+  std::unique_ptr<Body> body; int network = -1, layers = 0, rests = 0;
   Sized(const Net::Model &model, int w, int h) : plan(model, w, h) {}
+  Sized(int w, int h, const F5NetShape &s) : plan(w, h, int(s.fieldW), int(s.fieldH), int(s.cols), int(s.rows)) {}
 };
 struct Relay {
   static uint32_t half2(float a, float b) { // two values that binary16 holds exactly
@@ -122,7 +136,9 @@ struct Backend {
   struct Tuning { float intensity = 1, structure = 1, tone = 1, skin = -1; int style = 0; bool mask = true; };
   // The skin mask of the network's own numbers. first: this pass reads it; last: the picture that goes back, where strengths above 1, the texture and the preview belong.
   struct Skin { bool on = false, show = false, first = true, last = true; float memory = 0, detail = 1, colour = 1, restDetail = 1, restColour = 1, texture = 0, calm = 0, soft = 0, softRadius = 11, softDetail = .6f, softRed = 1; bool region = false; float toneSkin = 1, structureSkin = 1; } skin; // region: the tuning is for all but skin, which has its own two values; softRadius: at 1152 lines
+  uint64_t keeps = 0; // on AMD: bytes of what the bottom leaves; 0: it cannot rest
   bool rests = false; // the blocks at the bottom run every other frame (upstream's "Reuse bottleneck")
+  unsigned long long frame = 0; // the passes of one picture have one number, and the same guides
   float told = 1; // how much of its last answer the network is told
   struct Picture { VkImage image; VkImageLayout layout; };
 
@@ -130,7 +146,7 @@ struct Backend {
     if (!d) return;
     for (auto f : kernels) if (f) vkDestroyCuFunctionNVX(d, f, nullptr);
     if (cuModule) vkDestroyCuModuleNVX(d, cuModule, nullptr);
-    if (shader) vkDestroyPipeline(d, shader, nullptr);
+    for (auto s : shader) if (s) vkDestroyPipeline(d, s, nullptr);
     if (code) vkDestroyShaderModule(d, code, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
     if (prof.pool) vkDestroyQueryPool(d, prof.pool, nullptr);
@@ -138,7 +154,7 @@ struct Backend {
   }
   // The weights stay through a change of size or passes; the owner drops them when F5 is off.
   static inline auto &store = *new std::array<std::shared_ptr<WeightsOf>, 2>; // Preset B's, Preset A's; never destroyed: at exit the device is already gone
-  static void forget() { store[0].reset(); store[1].reset(); }
+  static void forget(bool idle = false) { for (auto &s : store) if (!idle || s.use_count() == 1) s.reset(); } // idle: those of a Preset that no pass has any more
   int init(const std::filesystem::path &root) try {
     VkPhysicalDeviceProperties props; vkGetPhysicalDeviceProperties(gpu, &props);
     // GeForce RTX 50 (Blackwell, sm_120) and RTX 40 (Ada, sm_89): the same kernels, compiled for each
@@ -167,52 +183,76 @@ struct Backend {
     VkCuModuleCreateInfoNVX mi{VK_STRUCTURE_TYPE_CU_MODULE_CREATE_INFO_NVX, nullptr, cubinBytes, cubin.data()};
     OK(vkCreateCuModuleNVX(d, &mi, nullptr, &cuModule));
     for (auto &k : Net::kernels) { VkCuFunctionCreateInfoNVX fi{VK_STRUCTURE_TYPE_CU_FUNCTION_CREATE_INFO_NVX, nullptr, cuModule, k.name}; kernels.push_back(nullptr); OK(vkCreateCuFunctionNVX(d, &fi, nullptr, &kernels.back())); }
-    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)}; VkPipelineLayoutCreateInfo lc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; lc.pushConstantRangeCount = 1; lc.pPushConstantRanges = &range;
-    OK(vkCreatePipelineLayout(d, &lc, nullptr, &layout));
-    VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; sm.codeSize = spvBytes; sm.pCode = spv.data(); OK(vkCreateShaderModule(d, &sm, nullptr, &code));
-    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.layout = layout; ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, code, "main", nullptr};
-    OK(vkCreateComputePipelines(d, VK_NULL_HANDLE, 1, &ci, nullptr, &shader));
+    if (int e = shaders(spv, spvBytes)) return e;
 
     static std::vector<std::weak_ptr<Sized>> sizes; 
     std::erase_if(sizes, [](auto &a) { return a.expired(); });
     for (auto &weak : sizes) if (auto s = weak.lock(); s && s->tables.d == d && &s->plan.net == &model() && s->plan.valid.w == int(sceneW) && s->plan.valid.h == int(sceneH)) net = s;
     if (!net) {
       auto fresh = std::make_shared<Sized>(model(), sceneW, sceneH); const auto &p = fresh->plan;
-      if (int e = fresh->tables.make(d, gpu, p.noise + 2ull * p.field.w * p.field.h)) return e;
-      if (int e = fresh->work.make(d, gpu, p.work, false)) return e;
-      if (int e = fresh->skin.make(d, gpu, 4ull * p.cols * p.rows, false)) return e;
+      if (int e = fresh->tables.make(d, gpu, p.tables.size(), true, "tables")) return e;
+      for (auto &weak : sizes) if (auto s = weak.lock(); s && s->tables.d == d) fresh->ground = s->ground;
+      if (!fresh->ground) fresh->ground = std::make_shared<Ground>();
+      if (!fresh->ground->need(d, gpu, p.work)) return 1;
+      if (int e = fresh->skin.make(d, gpu, 4ull * p.cols * p.rows, false, "skin")) return e;
       memcpy(fresh->tables.host, p.tables.data(), p.tables.size() * 4); net = fresh; sizes.push_back(net);
     }
     weights = store[large]; if (weights && weights->d != d) weights.reset();
     if (!weights) {
       std::vector<uint32_t> data; size_t bytes; if (!whole(0, large ? "data-a" : "data", data, bytes) || data.size() != model().dataWords) return large ? 8 : 2;
       data.insert(data.end(), (const uint32_t *)set.fourth, (const uint32_t *)set.fourth + 32);
-      auto fresh = std::make_shared<WeightsOf>(); if (int e = fresh->make(d, gpu, net->plan.weights)) return e;
+      auto fresh = std::make_shared<WeightsOf>(); if (int e = fresh->make(d, gpu, net->plan.weights, true, large ? "weights A" : "weights B")) return e;
       if (!Relay::run(net->plan.blobs, data, fresh->host)) return 6;
       weights = fresh; store[large] = weights;
     }
     guideMost = guideWords(); depthMost = depthWords();
     uint64_t top = 0; auto take = [&](uint64_t words) { const uint64_t at = top; top += (words + 63) & ~63ull; return at; };
-    params = take(64); controls = take(64); const uint64_t n = 2ull * sceneW * sceneH; answers[0] = take(n); answers[1] = take(n); kept = take(net->plan.vitWords);
-    if (int e = own.make(d, gpu, top, false)) return e;
-    fprintf(stderr, "F5-NVK build %08x, Preset %c, %ux%u in a field of %dx%d: weights %.1f MB, tables %.1f, working memory %.1f, this pass %.1f\n", Net::build, large ? 'A' : 'B', sceneW, sceneH, net->plan.field.w, net->plan.field.h, net->plan.weights * 4e-6, (net->plan.noise + 2. * net->plan.field.w * net->plan.field.h) * 4e-6, net->plan.work * 4e-6, top * 4e-6);
+    params = take(64); controls = take(64); last = take(2ull * sceneW * sceneH); kept = take(net->plan.vitWords);
+    if (int e = own.make(d, gpu, top, false, "own")) return e;
+    fprintf(stderr, "F5-NVK build %08x, Preset %c, %ux%u in a field of %dx%d: weights %.1f MB, tables %.1f, working memory %.1f, this pass %.1f\n", Net::build, large ? 'A' : 'B', sceneW, sceneH, net->plan.field.w, net->plan.field.h, net->plan.weights * 4e-6, net->plan.tables.size() * 4e-6, net->plan.work * 4e-6, top * 4e-6);
     return 0;
   } catch (const std::exception &e) { fprintf(stderr, "F5-NVK: %s\n", e.what()); return 7; }
+
+  // The same on AMD. May run on a thread of its own: nothing here records or is seen by another before it returns.
+  int init(const std::filesystem::path &root, const F5NetApi &call, const F5NetMake &make, char *why, size_t room) try {
+    std::ifstream file(root / "frame.spv", std::ios::binary); std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {}); std::vector<uint32_t> spv((bytes.size() + 3) / 4); if (bytes.empty()) { snprintf(why, room, "frame.spv is missing"); return 2; }
+    memcpy(spv.data(), bytes.data(), bytes.size()); if (int e = shaders(spv, bytes.size())) return e;
+    static std::vector<std::weak_ptr<Sized>> sizes; static std::mutex one; std::lock_guard l(one); // the passes of one size share one network
+    std::erase_if(sizes, [](auto &a) { return a.expired(); });
+    for (auto &weak : sizes) if (auto s = weak.lock(); s && s->ground->work->d == d && s->network == make.network && s->layers == make.layers && s->rests >= make.rests && s->plan.valid.w == int(sceneW) && s->plan.valid.h == int(sceneH)) net = s;
+    if (!net) {
+      auto body = std::make_unique<Sized::Body>(); body->call = &call; body->net = call.make(&make, why, room); if (!body->net || !call.shape(body->net, &body->shape)) return 3;
+      auto fresh = std::make_shared<Sized>(int(sceneW), int(sceneH), body->shape); const auto &p = fresh->plan; fresh->network = make.network; fresh->layers = make.layers; fresh->rests = make.rests; fresh->body = std::move(body); fresh->ground = std::make_shared<Ground>(); auto &b = *fresh->body;
+      const uint64_t tokens = uint64_t(p.cols) * p.rows;
+      if (!fresh->ground->need(d, gpu, p.work) || (tokens && (fresh->skin.make(d, gpu, 4 * tokens, false, "skin") || b.tokens.make(d, gpu, 64 * tokens * b.shape.tokenBytes, false, "tokens")))) { snprintf(why, room, "no video memory for the network's input and answer"); return 4; }
+      const VkBuffer all = fresh->ground->work->buf; if (!call.bind(b.net, all, all, all, why, room)) return 5; // its answer takes the scene's place, at the start
+      net = fresh; sizes.push_back(net);
+    }
+    guideMost = guideWords(); depthMost = depthWords(); keeps = net->body->shape.rests ? call.keeps(net->body->net) : 0;
+    uint64_t top = 0; auto take = [&](uint64_t words) { const uint64_t at = top; top += (words + 63) & ~63ull; return at; };
+    params = take(64); controls = take(64); last = take(2ull * sceneW * sceneH); kept = take(keeps / 4);
+    if (own.make(d, gpu, top, false, "own")) { snprintf(why, room, "no video memory for the network's answers"); return 4; }
+    return 0;
+  } catch (const std::exception &e) { snprintf(why, room, "%s", e.what()); return 7; }
 
   // One evaluation: `src` is the display-referred picture the executor made, `dst` gets the model's picture.
   static int wide(VkFormat f) { return f == VK_FORMAT_R32G32B32A32_SFLOAT ? 4 : f == VK_FORMAT_R32G32_SFLOAT ? 2 : 0; } // words a vector; 0: two binary16 in one
   int record(VkCommandBuffer cmd, Picture src, Picture dst, VkImageLayout guideLayout, bool reset, const Tuning &t) {
-    const auto &plan = net->plan; const VkDeviceAddress work = net->work.p, tables = net->tables.p;
+    if (!net->ground->work) return 1;
+    const auto &plan = net->plan; auto &ground = *net->ground; const Memory &run = *ground.work; const VkDeviceAddress work = run.p, tables = net->tables.p; Sized::Body *const body = net->body.get();
     if (!serial) reset = true;
     if (reset) { history = false; ++resets; }
     const bool moves = mv.image && uint64_t(mv.width) * mv.height * std::max(1, wide(mv.format)) <= guideMost;
     const bool deep = moves && depth.image && uint64_t(depth.width) * depth.height <= depthMost;
     const uint64_t mvWords = moves ? (uint64_t(mv.width) * mv.height * std::max(1, wide(mv.format)) + 63) & ~63ull : 0;
-    const bool keeps = history && moves && net->room(d, gpu, mvWords + (deep ? uint64_t(depth.width) * depth.height : 0)); // as the original: no vectors, no history
+    // The frame's first run takes the guides in for all: what they came in may lie where the network works.
+    const bool guiding = moves && ground.guided != frame; if (guiding) { ground.guided = frame; ground.held = ground.room(d, gpu, mvWords + (deep ? uint64_t(depth.width) * depth.height : 0)); }
+    const bool keepsLast = history && moves && ground.held; // as the original: no vectors, no history
     prof.begin(d, cmd);
-    auto sync = [&](const auto &label) {
-      VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
-      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    auto sync = [&](const auto &label, bool all = false) { // all: against what is not ours, before and after
+      VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, all ? VK_ACCESS_MEMORY_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, all ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+      const VkPipelineStageFlags stage = all ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+      vkCmdPipelineBarrier(cmd, stage, stage, 0, 1, &mb, 0, nullptr, 0, nullptr);
       if (prof.on) prof.mark(cmd, label());
     };
     auto turn = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
@@ -225,10 +265,10 @@ struct Backend {
       turn(image, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, all); vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, 1, &c); turn(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, from, all);
     };
     auto shade = [&](unsigned op, unsigned count, VkDeviceAddress numbers = 0, VkDeviceAddress tiles = 0) {
-      const Push push{own.p + 4 * params, numbers, tiles, count, op};
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, shader); vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push); vkCmdDispatch(cmd, (count + 63) / 64, 1, 1);
+      const Push push{own.p + 4 * params, numbers, tiles, count, 0};
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, shader[op]); vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push); vkCmdDispatch(cmd, (count + 63) / 64, 1, 1);
     };
-    sync([] { return "start"; });
+    sync([] { return "start"; }, true);
     // What the DLL gives the first block (DLSSNR-AMD nr_runtime.cpp patch_push)
     const bool region = skin.on && skin.region, mode = t.mask && !region; // two regions: the model's other mode, as with a control mask on Windows
     const float look[8] = {t.intensity, float(t.style), t.tone, mode ? 1.f : t.structure, mode ? (t.skin < 0 ? t.structure : t.skin) : -1.f, mode ? t.structure : -1.f, region ? (skin.toneSkin - t.tone) / 255 : 0, region ? (skin.structureSkin - t.structure) / 255 : 0};
@@ -238,61 +278,83 @@ struct Backend {
     if (reads) { net->turn ^= 1; net->structure = t.structure; }
     if (!skin.on) net->skinHeld = false;
     const auto part = [&](float v) { return skin.last ? v : std::min(v, 1.f); };
-    const float memory = keeps && net->skinHeld ? skin.memory : 0.f; const bool worked = skin.on && (reads || net->skinHeld);
+    const float memory = keepsLast && net->skinHeld ? skin.memory : 0.f; const bool worked = skin.on && (reads || net->skinHeld);
     const bool skins = worked && ((skin.last && (skin.show || skin.texture > 0 || skin.calm > 0 || skin.soft > 0)) || part(skin.detail) != 1 || part(skin.colour) != 1 || part(skin.restDetail) != 1 || part(skin.restColour) != 1);
     const bool soft = skins && skin.last && !skin.show && skin.soft > 0;
-    const Params now{work + 4 * plan.scene, work + 4 * plan.record, tables + 4 * plan.noise, o + 4 * answers[serial & 1], o + 4 * answers[~serial & 1], keeps ? net->guides->p : 0, keeps ? net->guides->p + 4 * mvWords : 0, net->skin.p,
-      int(sceneW), int(sceneH), plan.field.w, plan.field.h, int(mv.width), int(mv.height), wide(mv.format), deep ? int(depth.width) : 0, int(depth.height), depth.inverted, keeps, large, mv.scale[0], mv.scale[1], model().blend, t.intensity, t.style, std::clamp(told, 0.f, 1.f),
+    const Params now{work + 4 * plan.scene, work + 4 * plan.record, work + 4 * plan.noise, o + 4 * last, work + 4 * plan.next, keepsLast ? ground.guides->p : 0, keepsLast ? ground.guides->p + 4 * mvWords : 0, net->skin.p,
+      int(sceneW), int(sceneH), plan.field.w, plan.field.h, int(mv.width), int(mv.height), wide(mv.format), deep ? int(depth.width) : 0, int(depth.height), depth.inverted, keepsLast, large, mv.scale[0], mv.scale[1], model().blend, t.intensity, t.style, std::clamp(told, 0.f, 1.f),
       plan.cols, plan.rows, skins ? skin.last && skin.show ? 2 : 1 : 0, net->turn, memory, part(skin.detail), part(skin.colour), part(skin.restDetail), part(skin.restColour), skin.last ? skin.texture : 0,
       .35f + std::clamp(.36f * (net->structure - 1), 0.f, .28f), skin.last ? skin.calm : 0, soft ? skin.soft : 0, skin.softRadius * float(sceneH) / 1152.f, skin.softDetail, skin.softRed, region && net->skinHeld && !reset ? 1 + (reads ? net->turn ^ 1 : net->turn) : 0, 0}; // more structure than the readout was fitted at lifts the score of everything else (measured on two scenes, 1 to 2)
     vkCmdUpdateBuffer(cmd, own.buf, 4 * controls, sizeof look, look); vkCmdUpdateBuffer(cmd, own.buf, 4 * params, sizeof now, &now);
-    fetch(src.image, src.layout, net->work.buf, plan.scene, 0, 0, sceneW, sceneH);
-    if (keeps) fetch(mv.image, guideLayout, net->guides->buf, 0, mv.baseX, mv.baseY, mv.width, mv.height);
-    if (keeps && deep) { const auto a = depth.format == VK_FORMAT_R32_SFLOAT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; fetch(depth.image, guideLayout, net->guides->buf, mvWords, depth.baseX, depth.baseY, depth.width, depth.height, a, depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT ? a | VK_IMAGE_ASPECT_STENCIL_BIT : a); }
-    if (keeps) vkCmdFillBuffer(cmd, net->work.buf, 4 * (plan.scene + 2ull * sceneW * sceneH), 4 * plan.marks(), 0);
+    fetch(src.image, src.layout, run.buf, plan.scene, 0, 0, sceneW, sceneH);
+    if (guiding && ground.held) fetch(mv.image, guideLayout, ground.guides->buf, 0, mv.baseX, mv.baseY, mv.width, mv.height);
+    if (guiding && ground.held && deep) { const auto a = depth.format == VK_FORMAT_R32_SFLOAT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; fetch(depth.image, guideLayout, ground.guides->buf, mvWords, depth.baseX, depth.baseY, depth.width, depth.height, a, depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT ? a | VK_IMAGE_ASPECT_STENCIL_BIT : a); }
+    if (keepsLast) vkCmdFillBuffer(cmd, run.buf, 4 * (plan.scene + 2ull * sceneW * sceneH), 4 * plan.marks(), 0);
     sync([] { return "copies in"; });
     const unsigned field = unsigned(plan.field.w) * plan.field.h;
-    if (!net->noise) { shade(0, field); net->noise = true; }
+    const bool apart = plan.noise != plan.next; if (apart) shade(0, field);
     shade(1, field); sync([] { return "record"; });
-    if (keeps) { shade(4, sceneW * sceneH); sync([] { return "trust"; }); shade(7, field); sync([] { return "input"; }); }
-    const bool resting = rests && keeps && vitAge == 1; bool brought = false; // never two frames in a row, and never without a history
+    if (keepsLast) { shade(4, sceneW * sceneH); sync([] { return "trust"; }); shade(7, field); sync([] { return "input"; }); }
+    if (!apart) { shade(0, field); sync([] { return "noise"; }); }
+    const bool resting = rests && keepsLast && vitAge == 1; bool brought = false; // never two frames in a row, and never without a history
     auto carry = [&](VkBuffer from, uint64_t a, VkBuffer to, uint64_t b) { const VkBufferCopy c{4 * a, 4 * b, 4 * plan.vitWords}; vkCmdCopyBuffer(cmd, from, to, 1, &c); sync([] { return "bottom"; }); };
+    if (body) {
+      const bool mask = reads && plan.cols, rest = rests && this->keeps; const F5NetFrame f{sizeof f, look[1] / 128, look[2], look[3], look[4], look[5], look[6], look[7], uint32_t(plan.record), uint32_t(plan.noise), rest ? resting ? 2u : 1u : 0u, uint32_t(4 * kept), own.buf, mask ? body->tokens.buf : VK_NULL_HANDLE, 0};
+      char why[256] = ""; if (!body->call->record(body->net, cmd, &f, why, sizeof why)) { fprintf(stderr, "F5-AMD: %s\n", why); return 9; }
+      sync([] { return "network"; });
+      if (mask) { shade(body->shape.tokenBytes == 1 ? 11 : 12, unsigned(plan.cols) * plan.rows, body->tokens.p); sync([] { return "skin"; }); shade(6, unsigned(plan.cols) * plan.rows); sync([] { return "breadth"; }); net->skinHeld = true; }
+      shade(10, sceneW * sceneH, work + 4 * plan.scene); sync([] { return "answer"; });
+    }
     for (size_t i = 0; i < plan.steps.size(); ++i) {
       const auto &s = plan.steps[i]; const bool bottom = model().blocks[s.block].kind == Net::Vit;
-      if (bottom && resting) { if (!brought) carry(own.buf, kept, net->work.buf, plan.vit); brought = true; continue; }
-      if (!bottom && rests && !resting && i && model().blocks[plan.steps[i - 1].block].kind == Net::Vit) carry(net->work.buf, plan.vit, own.buf, kept);
-      if (s.kernel == -1) { vkCmdFillBuffer(cmd, net->work.buf, 4 * s.a[0].at, 4ull * s.gx, 0); sync([] { return "zero"; }); continue; }
+      if (bottom && resting) { if (!brought) carry(own.buf, kept, run.buf, plan.vit); brought = true; continue; }
+      if (!bottom && rests && !resting && i && model().blocks[plan.steps[i - 1].block].kind == Net::Vit) carry(run.buf, plan.vit, own.buf, kept);
+      if (s.kernel == -1) { vkCmdFillBuffer(cmd, run.buf, 4 * s.a[0].at, 4ull * s.gx, 0); sync([] { return "zero"; }); continue; }
       if (s.kernel == -3) { if (reads) { shade(5, unsigned(plan.cols) * plan.rows, work + 4 * plan.skin, tables + 4 * plan.skinOrder); sync([] { return "skin"; }); shade(6, unsigned(plan.cols) * plan.rows); sync([] { return "breadth"; }); net->skinHeld = true; } continue; }
       if (s.kernel == -2) { shade(2, 16 * s.gx, work + 4 * s.a[0].at, tables + 4 * s.a[1].at); sync([] { return "answer"; }); continue; }
       VkDeviceAddress at[16]; const void *args[16]; size_t n = 0;
       for (auto &a : s.a) { // a number may be a 32-bit parameter: the low half
         const VkDeviceAddress base[] = {work, tables, weights->p, o + 4 * controls};
         const bool noise = a.space == Planner::Table && n == 2 && !strcmp(Net::kernels[s.kernel].name, "swin32_features_8_pool");
-        at[n] = a.space == Planner::Number ? a.at : noise ? tables + 4 * plan.noise : base[a.space] + 4 * a.at; args[n] = &at[n]; ++n;
+        at[n] = a.space == Planner::Number ? a.at : noise ? work + 4 * plan.noise : base[a.space] + 4 * a.at; args[n] = &at[n]; ++n;
       }
       VkCuLaunchInfoNVX li{VK_STRUCTURE_TYPE_CU_LAUNCH_INFO_NVX, nullptr, kernels[s.kernel], s.gx, s.gy, 1, 32u * s.warps, 1, 1, 0, n, args};
       vkCmdCuLaunchKernelNVX(cmd, &li); sync([&] { return std::string(Net::kernels[s.kernel].name) + " b" + std::to_string(s.block); });
     }
+    const VkBufferCopy keep{4 * plan.next, 4 * last, 8ull * sceneW * sceneH}; vkCmdCopyBuffer(cmd, run.buf, own.buf, 1, &keep); // beside the next step, which only reads it too
     shade(3, sceneW * sceneH); sync([] { return "look"; });
     if (soft) { shade(8, sceneW * sceneH); sync([] { return "soft"; }); shade(9, sceneW * sceneH); sync([] { return "soft back"; }); }
     const VkBufferImageCopy back{4 * plan.scene, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {sceneW, sceneH, 1}};
-    turn(dst.image, dst.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); vkCmdCopyBufferToImage(cmd, net->work.buf, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &back); turn(dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst.layout);
-    sync([] { return "copy out"; });
+    turn(dst.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); vkCmdCopyBufferToImage(cmd, run.buf, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &back); turn(dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst.layout);
+    sync([] { return "copy out"; }, true);
     vitAge = !rests || resting ? 0 : 1; history = true; ++completed; ++serial;
     return 0;
   }
 
+  // Where the pictures of the executor's that hold nothing across a run may lie: [from, end) of the working memory, behind the scene.
+  VkDeviceMemory loose(uint64_t &from, uint64_t &end, uint32_t &type) const { if (!net || net->body) return VK_NULL_HANDLE; const auto &p = net->plan; from = 4 * (p.scene + 2ull * sceneW * sceneH + p.marks()); end = 4 * net->ground->words; type = net->ground->work->type; return net->ground->work->m; }
+  void *engine() const { return net && net->body ? net->body->net : nullptr; }
+
 private:
   const Net::Model &model() const { return large ? Net::large : Net::small; }
   static inline const Sized *skinOwner = nullptr;
-  struct Push { VkDeviceAddress params, numbers, tiles; unsigned count, op; };
+  int shaders(const std::vector<uint32_t> &spv, size_t bytes) {
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)}; VkPipelineLayoutCreateInfo lc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; lc.pushConstantRangeCount = 1; lc.pPushConstantRanges = &range;
+    OK(vkCreatePipelineLayout(d, &lc, nullptr, &layout));
+    VkShaderModuleCreateInfo sm{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; sm.codeSize = bytes; sm.pCode = spv.data(); OK(vkCreateShaderModule(d, &sm, nullptr, &code));
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.layout = layout; ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, code, "main", nullptr};
+    const VkSpecializationMapEntry entry{0, 0, 4}; uint32_t op = 0; const VkSpecializationInfo which{1, &entry, 4, &op}; ci.stage.pSpecializationInfo = &which;
+    for (; op < shader.size(); ++op) OK(vkCreateComputePipelines(d, VK_NULL_HANDLE, 1, &ci, nullptr, &shader[op]));
+    return 0;
+  }
+  struct Push { VkDeviceAddress params, numbers, tiles; unsigned count, unused; };
   struct Params { VkDeviceAddress scene, record, noise, last, next, motion, depth, skin; int w, h, fieldW, fieldH, motionW, motionH, motionWide, depthW, depthH, depthInverted, history, large; float scaleX, scaleY, keep, intensity; int style; float gain; int cols, rows, skinMode, turn; float memory, skinDetail, skinColour, restDetail, restColour, texture, skinFrom, calm, soft, softRadius, softDetail, softRed; int region, unused; };
   static_assert(sizeof(Params) == 208 && sizeof(Push) == 32);
-  VkShaderModule code{}; VkPipeline shader{}; VkPipelineLayout layout{}; // frame.comp
+  VkShaderModule code{}; std::array<VkPipeline, 13> shader{}; VkPipelineLayout layout{}; // frame.comp, a pipeline for each op
   VkCuModuleNVX cuModule{}; std::vector<VkCuFunctionNVX> kernels;
   PFN_vkCreateCuModuleNVX vkCreateCuModuleNVX{}; PFN_vkCreateCuFunctionNVX vkCreateCuFunctionNVX{}; PFN_vkCmdCuLaunchKernelNVX vkCmdCuLaunchKernelNVX{}; PFN_vkDestroyCuFunctionNVX vkDestroyCuFunctionNVX{}; PFN_vkDestroyCuModuleNVX vkDestroyCuModuleNVX{};
   std::shared_ptr<Sized> net; std::shared_ptr<WeightsOf> weights;
-  Memory own; uint64_t params{}, controls{}, answers[2]{}, kept{}; // this pass's, in words
+  Memory own; uint64_t params{}, controls{}, last{}, kept{}; // this pass's, in words; last: its answer of the frame before
   int vitAge = 0; // 1: `kept` is of the frame before
   unsigned long long resets = 0; bool history = false;
 

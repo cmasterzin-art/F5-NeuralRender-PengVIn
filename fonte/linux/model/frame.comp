@@ -13,7 +13,10 @@ layout(buffer_reference, std430) buffer Params {
   float scaleX, scaleY, keep, intensity; int style; float gain;
   int cols, rows, skinMode, turn; float memory, skinDetail, skinColour, restDetail, restColour, pore, skinFrom, calm, softly, softRadius, softDetail, softRed; int region; // the skin mask: tokens; 0 off, 1 on, 2 shown; which of the two averages is this frame's
 };
-layout(push_constant) uniform Push { Params p; Raw numbers, tiles; uint count, op; };
+// One pipeline for each op. In a single one the driver's compiler (RADV) gives every pixel of every op the registers of all of them and writes the
+// skin mask's tables, 4 KB, to its scratch memory before it looks at the op: ten times the network's own time.
+layout(constant_id = 0) const uint op = 99u;
+layout(push_constant) uniform Push { Params p; Raw numbers, tiles; uint count, unused; };
 
 vec3 read3(Raw from, int i) { return vec3(unpackHalf2x16(from.v[2 * i]), unpackHalf2x16(from.v[2 * i + 1]).x); }
 vec3 finite(vec3 c) { return mix(c, vec3(0.), bvec3(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b))); }
@@ -84,16 +87,22 @@ vec3 look(ivec2 q) {
 // pixels along the edges of the picture.
 vec3 perceptual(vec3 c) { return pow(clamp(finite(c), 0., 1.), vec3(1. / 2.2)); }
 float e4m3(uint b) { const uint e = b >> 3 & 15u, m = b & 7u; const float v = e == 0u ? float(m) * exp2(-9.) : float(8u + m) * exp2(float(e) - 10.); return (b & 128u) != 0u ? -v : v; }
+vec3 baseAt(ivec2 q) { const uint f = 4u * uint(q.y * p.fieldW + q.x); return vec3(unpackHalf2x16(p.record.v[f]), unpackHalf2x16(p.record.v[f + 1u]).x); } // the picture as the network was given it: the scene holds nothing while it runs
 void token(uint n) {
-  const ivec2 t = ivec2(n % uint(p.cols), n / uint(p.cols)); const uint tile = tiles.v[t.y / 4 * (p.cols / 4) + t.x / 4]; float score = p.large != 0 ? kSkinBiasA : kSkinBias;
+  const ivec2 t = ivec2(n % uint(p.cols), n / uint(p.cols)); const uint raster = uint(t.y / 4 * (p.cols / 4) + t.x / 4), tile = op == 5u ? tiles.v[raster] : raster; float score = p.large != 0 ? kSkinBiasA : kSkinBias;
   const uint row = uint(t.y % 4 * 4 + t.x % 4), g = row & 7u; // rows g and g + 8 of the tile share lanes 4g..4g+3
-  for (uint c = 0u; c < 8u; ++c) for (uint l = 0u; l < 4u; ++l) for (uint k = 0u; k < 2u; ++k) {
+  if (op != 5u) { // F5's AMD network: tiles row by row, in each [16 groups of channels][16 tokens][16 channels], as e4m3 (11) or binary16 (12)
+    for (uint c = 0u; c < 256u; ++c) {
+      const uint at = (tile * 16u + (c >> 4)) * 256u + row * 16u + (c & 15u), u = numbers.v[op == 11u ? at >> 2 : at >> 1];
+      score += (p.large != 0 ? kSkinA[c] : kSkin[c]) * (op == 11u ? e4m3(u >> 8u * (at & 3u) & 255u) : unpackHalf2x16(u)[at & 1u]);
+    }
+  } else  for (uint c = 0u; c < 8u; ++c) for (uint l = 0u; l < 4u; ++l) for (uint k = 0u; k < 2u; ++k) {
     const uint u = numbers.v[tile * 1024u + c * 128u + (g * 4u + l) * 4u + k * 2u + (row >> 3)];
     for (uint i = 0u; i < 4u; ++i) { const uint n = c * 32u + (k * 2u + (i >> 1)) * 8u + l * 2u + (i & 1u); score += (p.large != 0 ? kSkinA[n] : kSkin[n]) * e4m3(u >> 8u * i & 255u); }
   }
   if (isnan(score) || isinf(score)) score = 0.;
   vec3 sum = vec3(0.); const ivec2 lo = t * 16, hi = min(lo + 16, ivec2(p.w, p.h)); const bool inside = all(lessThan(lo, ivec2(p.w, p.h)));
-  if (inside) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) { const ivec2 k = lo + (hi - lo) * (2 * ivec2(x, y) + 1) / 16; sum += perceptual(read3(p.scene, k.y * p.w + k.x)); }
+  if (inside) for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) { const ivec2 k = lo + (hi - lo) * (2 * ivec2(x, y) + 1) / 16; sum += perceptual(baseAt(k)); }
   sum /= 64.; const uint all = uint(p.cols * p.rows); float held = score;
   if (p.history != 0 && p.memory > 0. && inside) {
     const float was = uintBitsToFloat(p.skin.v[uint(p.turn ^ 1) * all + n]); const vec2 size = vec2(p.w, p.h);
@@ -120,7 +129,6 @@ float skinAt(ivec2 q, vec3 base, int which, out float broad) { // which: of the 
   return total > 1e-8 ? smoothstep(p.skinFrom - .1, p.skinFrom + .1, sum / total) : 0.;
 }
 float stops(vec3 c) { return log2(dot(c, kLuma) + 1. / 64.); }
-vec3 baseAt(ivec2 q) { const uint f = 4u * uint(q.y * p.fieldW + q.x); return vec3(unpackHalf2x16(p.record.v[f]), unpackHalf2x16(p.record.v[f + 1u]).x); }
 // What the skin's surface has over its surroundings, in stops: more of the network's, and the game's own where the network smoothed it away.
 // In the shade the light comes from everywhere and skin shows little relief; what the network draws there is mostly grain. `quiet`: how much of the
 // shade's grain goes, in stops a channel; `shade`: how much the pixel lies in it.
@@ -238,7 +246,7 @@ void main() {
   if (op == 3u) { // Intensity and Style for pixel n, from the answer op 2 kept
     const ivec2 q = ivec2(n % uint(p.w), n / uint(p.w)); vec3 rgb = p.intensity == 1. && p.style == 0 ? read3(p.next, q.y * p.w + q.x) : look(q); float mask = 0.; if (p.skinMode != 0) rgb = skinned(q, rgb, mask);
     if (p.softly > 0.) p.record.v[4 * (q.y * p.fieldW + q.x) + 2] = floatBitsToUint(mask);
-    p.scene.v[2u * n] = packHalf2x16(rgb.rg); p.scene.v[2u * n + 1u] = (p.scene.v[2u * n + 1u] & 0xffff0000u) | packHalf2x16(vec2(rgb.b, 0.));
+    p.scene.v[2u * n] = packHalf2x16(rgb.rg); p.scene.v[2u * n + 1u] = packHalf2x16(vec2(rgb.b, 1.));
     return;
   }
   if (op == 8u || op == 9u) {
@@ -246,11 +254,14 @@ void main() {
     if (op == 9u) { p.scene.v[2u * n] = p.record.v[f]; p.scene.v[2u * n + 1u] = (p.scene.v[2u * n + 1u] & 0xffff0000u) | p.record.v[f + 1u]; return; }
     const vec3 rgb = min(softened(q, mask), 1.); p.record.v[f] = packHalf2x16(rgb.rg); p.record.v[f + 1u] = packHalf2x16(vec2(rgb.b, 0.)); return;
   }
-  if (op == 5u) { token(n); return; }
+  if (op == 5u || op == 11u || op == 12u) { token(n); return; }
   if (op == 6u) { breadth(n); return; }
   // the answer for pixel n % 16 of token tile n / 16
-  const uint tile = tiles.v[n >> 4]; if (tile == 0xffffffffu) return;
-  const uint r = n & 15u; const ivec2 q = ivec2((tile & 0xffffu) * 4u + (r & 3u), (tile >> 16) * 4u + (r >> 2)); if (q.x >= p.w || q.y >= p.h) return;
+  ivec2 q = ivec2(n % uint(p.w), n / uint(p.w)); // op 10: the numbers lie pixel by pixel
+  if (op == 2u) {
+    const uint tile = tiles.v[n >> 4]; if (tile == 0xffffffffu) return;
+    const uint r = n & 15u; q = ivec2((tile & 0xffffu) * 4u + (r & 3u), (tile >> 16) * 4u + (r >> 2)); if (q.x >= p.w || q.y >= p.h) return;
+  }
   vec4 sum = vec4(unpackHalf2x16(numbers.v[2u * n]), unpackHalf2x16(numbers.v[2u * n + 1u]));
   const int f = q.y * p.fieldW + q.x, i = q.y * p.w + q.x;
   const uint m = p.record.v[4 * f + 1]; const vec3 base = vec3(unpackHalf2x16(p.record.v[4 * f]), unpackHalf2x16(m).x);

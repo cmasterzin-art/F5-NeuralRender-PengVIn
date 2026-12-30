@@ -4,6 +4,7 @@ import re, sys
 T = [l.split(' => ') for l in r'''
 # Instala o F5 original (porte para Linux) como um perfil ao lado do PengVIn. => # Installs the original F5 (Linux port) as a profile next to PengVIn.
 # O PengVIn oficial nunca é alterado: o perfil tem executável, mods e configurações próprios. => # The official PengVIn is never changed: the profile has its own executable, mods and settings.
+  # Todos os núcleos. As partes grandes do PengVIn pedem até 8 GB juntas e as outras uns 0,5 GB cada: com pouca memória livre, menos de cada vez. =>   # Every core. PengVIn's large parts take up to 8 GB together and the others some 0.5 GB each: with little free memory, fewer at a time.
 # o que é do usuário: config.toml e mods => # the user's own: config.toml and mods
 # o que é gerado: executável, F5 e modelo => # generated: executable, F5 and model
 # OptiScaler.ini, perfis, temas, traduções e LUTs do F5 => # F5's OptiScaler.ini, presets, themes, translations and LUTs

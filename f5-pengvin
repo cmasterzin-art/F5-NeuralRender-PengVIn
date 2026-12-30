@@ -197,13 +197,13 @@ compilar() {
   done
   # The same options the official installer uses for this version.
   if grep -q '^interpreted = ' "$S/apps/pengvin/Cargo.toml"; then features=(--no-default-features --features launcher); fi
-  vagas=$(awk '/^MemAvailable:/ {print int($2 / 2097152)}' /proc/meminfo)
+  # Every core. PengVIn's large parts take up to 8 GB together and the others some 0.5 GB each: with little free memory, fewer at a time.
+  vagas=$(awk '/^MemAvailable:/ {g = $2 / 1048576; print int(g >= 10 ? g * 4 / 3 : g / 2)}' /proc/meminfo)
   ((vagas >= 1)) || vagas=1
-  ((vagas <= 8)) || vagas=8
   ((vagas <= $(nproc))) || vagas=$(nproc)
   passo 'Building PengVIn with F5 (a few minutes)'
   (cd "$S" && CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
-    cargo build --target-dir "$P/staging/target" --release --locked -p pengvin "${features[@]}" --jobs "${JOBS:-$vagas}" 2>&1 9>&-) |
+    nice -n 5 cargo build --target-dir "$P/staging/target" --release --locked -p pengvin "${features[@]}" --jobs "${JOBS:-$vagas}" 2>&1 9>&-) |
     tr '\r' '\n' | while IFS= read -r linha; do
       if [[ $linha =~ Building.*\ ([0-9]+)/([0-9]+) ]]; then
         feito=${BASH_REMATCH[1]} total=${BASH_REMATCH[2]}

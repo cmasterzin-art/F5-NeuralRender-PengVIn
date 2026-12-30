@@ -1,0 +1,29 @@
+#version 460
+// Superior Scaling with several passes of the network: what each pass changed, brought to the strength it has at the frame's own size before the next
+// pass (or the last step) reads it. Band gains as in the last step of one pass: the low field (LOW, mode 34 of
+// shaders/dlssnr/superior/precompile/dlssnr.hlsl) and the rest apart (SHAPE). Bindings as DlssNrSuperior_Vk lays them out
+// (t0, t1: 1, 2; t5: 8; u0: 5). SPDX-License-Identifier: GPL-3.0-only
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std140, binding = 0) uniform Params { ivec2 size, field; float high, low; uint inPlace; }; // size: of the network's raster; field: of its low field, a corner of that image
+layout(binding = 1) uniform sampler2D base; // what the pass was given
+vec3 finite(vec3 c, vec3 other) { return mix(c, other, bvec3(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b))); }
+#ifdef LOW
+layout(binding = 2) uniform sampler2D answer; layout(binding = 5, rgba16f) uniform writeonly image2D target;
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(p, field))) return;
+  const float weights[6] = float[](11., 15., 17., 17., 15., 11.); const vec2 full = vec2(size), foot = full / vec2(field), mid = (vec2(p) + .5) * foot; vec3 sum = vec3(0.);
+  for (int y = 0; y < 6; ++y) for (int x = 0; x < 6; ++x) {
+    const vec2 at = clamp(mid + (vec2(x, y) - 2.5) * .25 * foot, vec2(.5), full - .5) / full;
+    sum += finite(textureLod(answer, at, 0.).rgb - textureLod(base, at, 0.).rgb, vec3(0.)) * (weights[x] * weights[y]);
+  }
+  imageStore(target, p, vec4(sum / 7396., 1.));
+}
+#elif defined(SHAPE)
+layout(binding = 2) uniform sampler2D answer; layout(binding = 8) uniform sampler2D lows;
+layout(binding = 5, rgba16f) uniform image2D target; // inPlace: what the pass was given, too
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(p, size))) return;
+  const vec3 was = inPlace != 0u ? imageLoad(target, p).rgb : texelFetch(base, p, 0).rgb; const vec4 is = texelFetch(answer, p, 0); const vec2 at = clamp((vec2(p) + .5) * vec2(field) / vec2(size), vec2(.5), vec2(field) - .5) / vec2(textureSize(lows, 0));
+  imageStore(target, p, vec4(clamp(finite(was + high * (is.rgb - was) + (low - high) * textureLod(lows, at, 0.).rgb, was), 0., 1.), is.a));
+}
+#endif

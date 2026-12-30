@@ -14,8 +14,8 @@
 namespace
 {
 VkPhysicalDevice g_gpu; VkDevice g_device; F5Host::TitleMotion g_title; std::filesystem::path g_root;
-std::atomic<unsigned long long> g_evaluated, g_answers, g_resets; std::atomic<unsigned> g_features;
-struct Feature { Backend net; Backend::Tuning tuning; F5Amd::Net* amd = nullptr; unsigned w = 0, h = 0; ~Feature() { F5Amd::Drop(amd); } };
+std::atomic<unsigned long long> g_evaluated, g_answers, g_resets; std::atomic<unsigned> g_features; unsigned long long g_frame;
+struct Feature { Backend net; Backend::Tuning tuning; F5Amd::Net* amd = nullptr; unsigned w = 0, h = 0; ~Feature() { F5Amd::Drop(amd, true); } };
 const auto& InfoOf(void* r) { return static_cast<NVSDK_NGX_Resource_VK*>(r)->Resource.ImageViewInfo; }
 }
 
@@ -25,12 +25,22 @@ bool F5Host::Called() { return !g_root.empty(); }
 void F5Host::SetTitleMotion(const TitleMotion& m) { g_title = m; }
 F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_resets, g_features }; }
 
+F5Host::Ground F5Host::GroundOf(void* feature)
+{
+    auto* f = static_cast<Feature*>(feature); if (!f || f->amd) return {};
+    Ground g; VkDeviceMemory m = f->net.loose(g.from, g.end, g.type); g.memory = m; return m ? g : Ground {};
+}
 void F5Host::RestMemory(void* device, bool now)
 {
     if (F5Amd::On()) F5Amd::Tick(now);
-    if (!now && ++F5Memory::quiet < 600) return;
-    F5Memory::quiet = 0; if (!F5Amd::On() && (now || !g_features)) Backend::forget();
+    if (F5Memory::Lists() && F5Memory::quiet == 60) F5Memory::List();
+    // While F5 runs, what a change of size, passes or Preset left over is of use only to a quick change back. Off, all of it waits longer for F5's return;
+    // so does AMD's, whose next network is built for seconds beside the frames.
+    const bool amd = F5Amd::On(), runs = !amd && g_features;
+    if (!now && ++F5Memory::quiet < (runs ? 150 : 600)) return;
+    F5Memory::quiet = 0; if (!amd) Backend::forget(runs && !now);
     F5Memory::Purge((VkDevice) device);
+    if (F5Memory::Lists() && !now) F5Memory::List();
 }
 
 extern "C"
@@ -72,8 +82,8 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
 {
     auto* f = static_cast<Feature*>(feature); if (!f || !cmd || !colour || !output) return 0;
     if (auto* p = static_cast<NVSDK_NGX_Parameter*>(params)) { p->Set("DLSSNR.MVecScaleX", mvX); p->Set("DLSSNR.MVecScaleY", mvY); }
-    const auto &in = InfoOf(colour), &out = InfoOf(output); auto& net = f->net; if (f->amd) { net.sceneW = f->w; net.sceneH = f->h; }
-    if (w != net.sceneW || h != net.sceneH || in.Format != VK_FORMAT_R16G16B16A16_SFLOAT || out.Format != in.Format || in.Image == out.Image) return 0;
+    const auto &in = InfoOf(colour), &out = InfoOf(output); Backend* const own = f->amd ? F5Amd::Own(f->amd, F5Host::restBottom) : nullptr; auto& net = own ? *own : f->net; const bool adapter = f->amd && !own; if (adapter) { net.sceneW = f->w; net.sceneH = f->h; }
+    if (w != net.sceneW || h != net.sceneH || in.Format != VK_FORMAT_R16G16B16A16_SFLOAT || out.Format != in.Format) return 0; const auto inLayout = in.Image == out.Image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; // a later pass works in place
     net.mv = {}; net.depth = {};
     if (depth && dw && dh)
     {
@@ -84,26 +94,26 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
     {
         const auto& v = InfoOf(motion); const bool title = v.Image == g_title.image, own = Backend::wide(v.Format) != 0;
         const uint64_t words = uint64_t(mw) * mh * std::max(1, Backend::wide(v.Format));
-        if ((own || v.Format == VK_FORMAT_R16G16_SFLOAT) && (f->amd || words <= net.guideMost))
+        if ((own || v.Format == VK_FORMAT_R16G16_SFLOAT) && (adapter || words <= net.guideMost))
         {
             net.mv = { v.Image, v.Format, mw, mh, mx, my, { mvX / mw, mvY / mh } };
             // Composed vectors at the title's size are in the title's own units too
             if (title || (g_title.image && !own)) { net.mv.scale[0] = g_title.scale[0]; net.mv.scale[1] = g_title.scale[1]; }
         }
     }
-    if (f->amd)
+    if (adapter)
     {
         F5Amd::Vectors v; const auto& m = net.mv; // the adapter reads the whole image
         if (m.image && !mx && !my && InfoOf(motion).Width == mw && InfoOf(motion).Height == mh) v = { m.image, m.format, mw, mh, { m.scale[0], m.scale[1] } };
         ++g_evaluated; if (reset) ++g_resets; F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkFrom);
-        const int rc = F5Amd::Record(f->amd, (VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, v, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
+        const int rc = F5Amd::Record(f->amd, (VkCommandBuffer) cmd, { in.Image, inLayout }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, v, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
         if (F5Host::skin.last) F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkTo); g_answers += rc == 1; return rc >= 0;
     }
-    net.rests = F5Host::restBottom;
+    net.rests = F5Host::restBottom; if (F5Host::skin.first) ++g_frame; net.frame = g_frame;
     net.told = Config::Instance()->DlssNrMemory.value_or_default();
     { const auto& k = F5Host::skin; net.skin = { k.on, k.show, k.first, k.last, k.memory, k.detail, k.colour, k.restDetail, k.restColour, k.texture, k.calm, k.soft, k.softRadius, k.softDetail, k.softRed, k.region, k.toneSkin, k.structureSkin }; }
     const auto before = net.completed; if (reset || !net.serial) ++g_resets; F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkFrom);
-    const int rc = net.record((VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
+    const int rc = net.record((VkCommandBuffer) cmd, { in.Image, inLayout }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
     if (F5Host::skin.last) F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkTo);
     ++g_evaluated; g_answers += net.completed - before; if (rc) LOG_ERROR("neural provider: recording failed ({})", rc); return rc == 0;
 }

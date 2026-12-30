@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
@@ -14,6 +16,9 @@
 #include <vector>
 #include "f5_amd.h"
 #include "f5_seam.h"
+#include "f5_model.h"
+#include "model/nvk_model.hpp"
+#include <Util.h>
 
 namespace
 {
@@ -29,7 +34,7 @@ struct Api
     void (*destroy)(void*) = nullptr;
 };
 struct Host { F5AmdHost at {}; std::string library, root; } g_host; // the strings outlive the host's
-std::atomic<bool> g_on; Api g_api; std::string g_broken; std::mutex g_say, g_making; std::string g_status; std::atomic<unsigned> g_newest; // g_making: one network is built at a time
+std::atomic<bool> g_on, g_bare; Api g_api; std::string g_broken; std::mutex g_say, g_making; std::string g_status; std::atomic<unsigned> g_newest; // g_making: one network is built at a time
 void Say(std::string s) { std::lock_guard l(g_say); g_status = std::move(s); }
 bool Open()
 {
@@ -45,27 +50,62 @@ bool Open()
     }
     LOG_ERROR("neural provider: DLSSNR-AMD ({}): {}", g_host.library, g_broken); Say("DLSSNR-AMD: " + g_broken); return false;
 }
+// F5's own: neural/amd holds frame.spv, a library for each generation, every kernel once (spv/) and `sets`, a line for each: <path in the folder the library
+// reads> <kernel>. That folder is made of links, with the user's model files beside them; the driver's compiled pipelines stay in it.
+struct Mine { F5NetApi call {}; std::filesystem::path root; std::string broken; bool tried = false; } g_mine; // under g_making
+bool Rdna3() { return g_host.library.find("rdna3") != std::string::npos; }
+bool Levels(int network, int layers) { return !((network == 3 && layers >= 1) || (network == 2 && layers >= 3)); } // the others have int4 layers
+// The optimized networks' kernels go with the weights of the release they were made for: 0.1.2 has others under the same names, told by how many a file
+// holds (after its eight letters). With those the network runs on PengVIn's adapter. The plain ones have NVIDIA's weights, the same in every release.
+bool Fits(int network)
+{
+    if (network < 2) return true;
+    std::ifstream file(std::filesystem::path(g_host.root) / "dlssnr-amd" / (network == 2 ? "CC_SMALL_FP8_OPTIMIZED.bin" : "CC_SILVER_AARDWOLD_OPTIMIZED.bin"), std::ios::binary); char kind[8] {}; uint32_t count = 0;
+    if (!file.read(kind, 8) || !file.read(reinterpret_cast<char*>(&count), 4)) return true; // the build says what is wrong with it
+    return count == (network == 2 ? 269u : 627u);
+}
+bool Prepare()
+{
+    namespace fs = std::filesystem; auto& m = g_mine; if (m.tried) return m.broken.empty(); m.tried = true;
+    try
+    {
+        const fs::path from = F5Host::ModelRoot() / "amd"; const std::string kind = Rdna3() ? "rdna3" : "rdna4"; std::ifstream file(from / "sets"); if (!file) throw std::runtime_error("neural/amd is not here");
+        std::stringstream all; all << file.rdbuf(); const std::string text = all.str(); uint64_t sum = 0xcbf29ce484222325; for (unsigned char c : text) sum = (sum ^ c) * 0x100000001b3; char tag[24]; snprintf(tag, sizeof tag, "-%08x", unsigned(sum ^ sum >> 32));
+        const fs::path home = Util::DllPath().parent_path() / "amd"; fs::create_directories(home); m.root = home / (kind + tag); std::error_code ec;
+        for (auto& old : fs::directory_iterator(home)) if (const auto name = old.path().filename().string(); old.path() != m.root && name.starts_with(kind + "-") && fs::exists(old.path() / ".f5", ec)) fs::remove_all(old.path(), ec); // an earlier version's links and pipelines
+        fs::create_directories(m.root / "dlssnr-amd"); std::ofstream(m.root / ".f5") << "made by F5; may be deleted\n";
+        auto link = [&](const fs::path& to, const fs::path& at) { if (fs::read_symlink(at, ec) == to) return; fs::remove(at, ec); fs::create_directories(at.parent_path()); fs::create_symlink(to, at); };
+        std::string set, path, kernel; for (std::istringstream lines(text); lines >> set >> path >> kernel;) if (set == kind) link(from / "spv" / kernel, m.root / "dlssnr-amd" / path);
+        for (auto& e : fs::directory_iterator(fs::path(g_host.root) / "dlssnr-amd")) if (e.path().extension() == ".bin") link(e.path(), m.root / "dlssnr-amd" / e.path().filename());
+        void* so = dlopen((from / ("libf5_" + kind + ".so")).c_str(), RTLD_NOW | RTLD_LOCAL); if (!so) { const char* e = dlerror(); throw std::runtime_error(e ? e : "its library does not load"); }
+        auto& c = m.call; c.make = (decltype(c.make)) dlsym(so, "f5net_make"); c.shape = (decltype(c.shape)) dlsym(so, "f5net_shape"); c.keeps = (decltype(c.keeps)) dlsym(so, "f5net_keeps"); c.bind = (decltype(c.bind)) dlsym(so, "f5net_bind"); c.record = (decltype(c.record)) dlsym(so, "f5net_record"); c.drop = (decltype(c.drop)) dlsym(so, "f5net_drop");
+        if (!c.make || !c.shape || !c.keeps || !c.bind || !c.record || !c.drop) throw std::runtime_error("its library is of another version");
+    }
+    catch (const std::exception& e) { m.broken = e.what(); LOG_ERROR("neural provider: F5's own AMD network is not available: {}", m.broken); }
+    return m.broken.empty();
+}
 }
 
 struct F5Amd::Net
 {
     enum State { Building, Ready, Failed };
-    uint32_t w = 0, h = 0; int network = -1, layers = 0; void* runtime = nullptr; std::atomic<int> state { Building }; std::atomic<bool> gone { false }; std::thread worker; bool fresh = true, estimated = false; Controls last {}; unsigned age = 0;
-    ~Net() { if (worker.joinable()) worker.join(); if (runtime) g_api.destroy(runtime); }
+    uint32_t w = 0, h = 0; int network = -1, layers = 0; void* runtime = nullptr; std::unique_ptr<Backend> own; bool rests = false, large = false; Net* next = nullptr; std::atomic<int> state { Building }; std::atomic<bool> gone { false }; std::thread worker; bool fresh = true, estimated = false; Controls last {}; unsigned age = 0;
+    ~Net() { if (worker.joinable()) worker.join(); delete next; own.reset(); if (runtime) g_api.destroy(runtime); }
 };
 namespace
 {
 using Nets = std::vector<std::unique_ptr<F5Amd::Net>>;
-auto& g_dropped = *new Nets; std::thread& g_sweeper = *new std::thread; std::atomic<bool> g_sweeping; // never destroyed at exit: the device is gone by then
+std::atomic<int> g_leaving; /* dropped networks whose memory is not back yet */ auto& g_dropped = *new Nets; std::thread& g_sweeper = *new std::thread; std::atomic<bool> g_sweeping; // never destroyed at exit: the device is gone by then
 }
 
 bool F5Amd::On() { return g_on; }
+bool F5Amd::Bare() { return g_on && g_bare; }
 std::string F5Amd::Status() { std::lock_guard l(g_say); return g_status; }
 
 F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
 {
-    if (!g_host.at.device || !Open()) return nullptr;
-    auto n = std::make_unique<Net>(); n->w = w; n->h = h; const int want = large ? 0 : 1, other = 1 - want;
+    if (!g_host.at.device) return nullptr;
+    auto n = std::make_unique<Net>(); n->w = w; n->h = h; n->large = large; n->rests = Config::Instance()->DlssNrVitEvery.value_or_default() > 1; const int want = large ? 0 : 1, other = 1 - want;
     n->network = g_host.at.network[want]; n->layers = g_host.at.layers[want];
     if (n->network < 0 && g_host.at.network[other] >= 0) { n->network = g_host.at.network[other]; n->layers = g_host.at.layers[other]; LOG_WARN("neural provider: Preset {} is not installed with DLSSNR-AMD; the other one runs", large ? "A" : "B"); }
     if (n->network < 0) { Say("DLSSNR-AMD has no model installed."); LOG_ERROR("neural provider: DLSSNR-AMD has no model"); return nullptr; }
@@ -76,9 +116,22 @@ F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
     {
         // A slider on its way asks for one network after another, about two seconds of work each: only the one it stops at is built.
         for (int k = 0; settle && k < 8 && !n->gone; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        for (int k = 0; k < 50 && g_leaving && !n->gone; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the old size's memory first: the two together are more than a small card has
         std::lock_guard one(g_making); auto Say = [mine](std::string s) { if (mine == g_newest) ::Say(std::move(s)); };
         if (n->gone) { Say({}); n->state.store(Net::Failed, std::memory_order_release); return; }
-        char why[512] = "";
+        char why[512] = ""; static const bool adapter = getenv("F5_AMD_ADAPTER") != nullptr;
+        if (!adapter && Levels(n->network, n->layers) && Fits(n->network) && Prepare())
+        {
+            // 0 and 3: SILVER_AARDWOLD and its optimized version, the larger network
+            auto b = std::make_unique<Backend>(); b->gpu = host.gpu; b->d = host.device; b->sceneW = n->w; b->sceneH = n->h; b->scale = 1; b->large = n->network == 0 || n->network == 3; const std::string models = g_mine.root.string();
+            const F5NetMake make { sizeof make, host.family, n->w, n->h, host.instance, host.gpu, host.device, host.queue, host.queueContext, host.lock, host.unlock, models.c_str(), n->network, n->layers, n->rests };
+            if (const int rc = b->init(F5Host::ModelRoot() / "amd", g_mine.call, make, why, sizeof why); !rc)
+            {
+                LOG_INFO("neural provider: F5's AMD network is ready, {}x{}, bottom {}", n->w, n->h, b->keeps ? "may rest" : "always runs"); g_bare = false; n->own = std::move(b); Say({}); n->state.store(Net::Ready, std::memory_order_release); return;
+            }
+            else LOG_ERROR("neural provider: F5's AMD network could not be built ({}): {}; DLSSNR-AMD's adapter runs instead", rc, why);
+        }
+        g_bare = true; why[0] = 0; if (!Open()) { n->state.store(Net::Failed, std::memory_order_release); return; }
         n->runtime = g_api.create(host.instance, host.gpu, host.device, host.queue, host.family, host.queueContext, host.lock, host.unlock, root.c_str(), n->w, n->h, VK_FORMAT_R16G16B16A16_SFLOAT, n->network, n->layers, why, sizeof why);
         if (n->runtime) { LOG_INFO("neural provider: DLSSNR-AMD is ready, {}x{}", n->w, n->h); Say({}); }
         else { LOG_ERROR("neural provider: DLSSNR-AMD could not be built for {}x{}: {}", n->w, n->h, why); Say(std::string("DLSSNR-AMD: ") + why); }
@@ -99,16 +152,21 @@ int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Ve
         if (count) vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, count, b);
     };
     const auto src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, home = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; // the adapter takes and leaves its picture as a swapchain's
-    turn({ { in.image, in.layout, src }, { out.image, VK_IMAGE_LAYOUT_UNDEFINED, dst } });
-    const VkImageSubresourceLayers one { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; const VkImageCopy whole { one, {}, one, {}, { n->w, n->h, 1 } };
-    vkCmdCopyImage(cmd, in.image, src, out.image, dst, 1, &whole); const Turn back { in.image, src, in.layout };
+    const bool inPlace = in.image == out.image; if (inPlace && state != Net::Ready) return 0; // a later pass: the picture is there already
+    if (!inPlace)
+    {
+        turn({ { in.image, in.layout, src }, { out.image, VK_IMAGE_LAYOUT_UNDEFINED, dst } });
+        const VkImageSubresourceLayers one { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; const VkImageCopy whole { one, {}, one, {}, { n->w, n->h, 1 } };
+        vkCmdCopyImage(cmd, in.image, src, out.image, dst, 1, &whole);
+    }
+    const Turn back { inPlace ? VK_NULL_HANDLE : in.image, src, in.layout };
     if (state != Net::Ready) { turn({ back, { out.image, dst, out.layout } }); return 0; }
     auto within = [](float x, float hi) { return std::isfinite(x) ? std::clamp(x, 0.f, hi) : 1.f; }; // outside of these the adapter refuses the frame
     Controls c {}; c.style = (uint32_t) std::clamp(t.style, 0, 2); c.intensity = within(t.intensity, 2); c.tone = within(t.tone, 2); c.structure = within(t.structure, 2); c.skinLinked = t.skin < 0; c.skin = c.skinLinked ? 1.f : within(t.skin, 2);
     c.history = 1; c.mask = t.mask; c.preHistory = c.grade = c.gradeFast = c.historyF16 = true;
     const Motion m { v.image, v.format, v.width, v.height, { v.scale[0], v.scale[1] } };
     const bool given = v.image != VK_NULL_HANDLE, again = reset || n->fresh || memcmp(&c, &n->last, sizeof c) || (!given && !n->estimated); // as PengVIn's own caller (Runtime::record)
-    turn({ back, { out.image, dst, home }, { v.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL } });
+    turn({ back, { out.image, inPlace ? in.layout : dst, home }, { v.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL } });
     char why[512] = ""; const int rc = g_api.record(n->runtime, cmd, out.image, VK_FORMAT_R16G16B16A16_SFLOAT, n->w, n->h, again, &c, given ? &m : nullptr, why, sizeof why);
     turn({ { v.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.image, home, out.layout } });
     if (rc < 0) { LOG_ERROR("neural provider: DLSSNR-AMD: {}", why); Say(std::string("DLSSNR-AMD: ") + why); return -1; }
@@ -116,16 +174,29 @@ int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Ve
     return rc ? 1 : 0;
 }
 
-void F5Amd::Drop(Net* n) { if (n) { n->gone = true; g_dropped.emplace_back(n); } }
+Backend* F5Amd::Own(Net*& n, bool rests)
+{
+    if (n->state.load(std::memory_order_acquire) != Net::Ready || !n->own) return nullptr;
+    if (rests && !n->rests && !n->next && !Rdna3()) n->next = Make(n->w, n->h, n->large); // the switch was turned on: this one runs until the other is there
+    if (auto* next = n->next)
+    {
+        const int state = next->state.load(std::memory_order_acquire);
+        if (state == Net::Ready && next->own) { n->next = nullptr; Drop(n); n = next; }
+        else if (state != Net::Building) { n->next = nullptr; n->rests = true; Drop(next); }
+    }
+    return n->own.get();
+}
+
+void F5Amd::Drop(Net* n, bool idle) { if (n) { n->gone = true; if (idle) n->age = 32; ++g_leaving; g_dropped.emplace_back(n); } }
 void F5Amd::Tick(bool now)
 {
     const bool busy = g_sweeping; if (g_sweeper.joinable() && (now || !busy)) g_sweeper.join(); // read once: a sweep that ends meanwhile is joined next time
-    if (now) { g_dropped.clear(); g_host.at.device = VK_NULL_HANDLE; return; }
+    if (now) { g_leaving -= int(g_dropped.size()); g_dropped.clear(); g_host.at.device = VK_NULL_HANDLE; return; }
     if (g_dropped.empty()) return;
     Nets old; for (auto& n : g_dropped) if (++n->age > 32 && !busy && n->state.load(std::memory_order_acquire) != Net::Building) old.push_back(std::move(n));
     std::erase_if(g_dropped, [](auto& n) { return !n; }); if (old.empty()) return;
     g_sweeping = true; // hundreds of megabytes and pipelines go back to the driver: not on the host's recording thread
-    try { g_sweeper = std::thread([](Nets nets) { nets.clear(); g_sweeping = false; }, std::move(old)); } catch (const std::exception&) { g_sweeping = false; }
+    try { g_sweeper = std::thread([](Nets nets) { const int n = int(nets.size()); nets.clear(); g_leaving -= n; g_sweeping = false; }, std::move(old)); } catch (const std::exception&) { g_sweeping = false; }
 }
 
 extern "C" __attribute__((visibility("default"))) void pengvin_f5_amd_v1(const F5AmdHost* h)

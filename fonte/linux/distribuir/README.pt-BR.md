@@ -8,7 +8,7 @@ Porte para Linux do [F5 de JanBlade](https://github.com/janblade/OptiScaler-F5-D
 
 - **GeForce RTX 40 ou RTX 50.** O desenvolvimento é feito numa RTX 5070, e um testador já rodou numa RTX 5070 Ti. As outras são experimentais: antes de instalar, o instalador roda a rede na sua placa e só continua se o resultado bater com o da 5070. RTX 20 e RTX 30 não funcionam.
 - **Ou Radeon RX 7000 ou RX 9000, ainda experimental.** Veja [AMD](#amd-experimental) abaixo: os passos são outros.
-- PengVIn já instalado e abrindo o jogo, com o driver NVK dele e **DLSS** como upscaler. Esta versão foi compilada e testada no PengVIn `8462b442`; em outra, o instalador avisa se não servir.
+- PengVIn já instalado e abrindo o jogo, com o driver NVK dele e **DLSS** como upscaler. Esta versão foi compilada e testada no PengVIn `d0ee89f1` (o patch também aplica na `8462b442`); em outra, o instalador avisa se não servir.
 - Um Linux recente (glibc 2.43 ou mais nova), com `git`, `cargo`, `cc`, `glslangValidator`, `python3` e `numpy`.
 - **A sua cópia da `nvngx_dlssnr.dll`, versão 310.9.16.** Ela não vem aqui porque é da NVIDIA e não pode ser repassada. O instalador confere a versão.
 
@@ -21,13 +21,13 @@ Porte para Linux do [F5 de JanBlade](https://github.com/janblade/OptiScaler-F5-D
 bash install.sh
 ```
 
-O instalador está em inglês. Ele gera a rede a partir da DLL, testa a rede na placa e compila o PengVIn com o F5. A compilação leva alguns minutos, e mais na primeira vez. Depois disso esta pasta pode ser apagada.
+O instalador está em inglês. Ele gera a rede a partir da DLL, testa a rede na placa e compila o PengVIn com o F5. A compilação usa todos os núcleos do processador (menos, se houver pouca memória livre) e leva alguns minutos, mais na primeira vez. Depois disso esta pasta pode ser apagada.
 
 Já tem uma versão anterior do mod? Faça o mesmo com o ZIP novo. Suas opções ficam. Vindo da 0.4 ou anterior, ponha a DLL na pasta mais uma vez, porque a rede do Preset A precisa ser gerada a partir dela.
 
 ## AMD (experimental)
 
-**Testadores já rodaram a 0.5.8 e a 0.5.9 no jogo com placas RX 9000.** As mudanças da 0.6.0 ainda não rodaram numa placa AMD de verdade: foram conferidas com uma rede substituta numa RTX 5070 e com o driver Mesa da AMD simulando placas RX 7000 e RX 9000, o que não desenha nada. A série RX 7000 ainda não foi testada numa placa de verdade, então salve o que estiver fazendo antes.
+**Testadores já rodaram este mod no jogo com placas RX 9000**, os últimos com versões de teste da 0.6.1 numa RX 9060 XT de 8 GB e numa de 16 GB. Aquelas versões estavam bem mais lentas do que deviam: uma etapa do próprio F5 gravava cerca de 4 KB de memória temporária para cada pixel, várias vezes por quadro. Esta versão corrige isso. A correção foi conferida com o driver Mesa da AMD simulando placas RX 7000 e RX 9000, o que não desenha nada, e numa RTX 5070, mas **ainda não numa placa AMD de verdade**. A série RX 7000 ainda não foi testada numa placa de verdade, então salve o que estiver fazendo antes.
 
 Na AMD, o menu e os passes do F5 rodam em volta da rede do [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), de mochizuki0323, que o próprio PengVIn instala.
 
@@ -41,7 +41,7 @@ O que muda em relação à NVIDIA:
 - Desde a 0.5.8, **NR Pass at** tem os três lugares. **Before** e **After Super Resolution** funcionam com o FSR e com o DLSS do PengVIn para AMD. Com o XeSS, use **Finished Picture**.
 - Ele começa em **After Super Resolution**. Para ficar mais leve, diminua **Model resolution** com o **Superior Scaling** (veja [Superior Scaling](#superior-scaling)), depois use o Preset B, 1 passe, ou **Before Super Resolution**. Na log de um testador com uma RX 9060 XT (0.5.9, Preset A), o F5 levou cerca de 14,7 ms por quadro com a rede em 2560x1440 e cerca de 6,4 ms em 1696x960.
 - A rede demora para ser montada na primeira vez e sempre que você muda **Model resolution** ou **Preset**. Até lá a imagem fica como está, e o menu avisa.
-- **Memory**, **Reuse bottleneck** e tudo que precisa da máscara de pele da rede (**Skin texture**, **Clean skin shadows**, **Skin softening**, **Tone and structure per region**) não existem. A máscara de pele vai pela cor.
+- O F5 agora roda uma versão própria da rede, feita a partir do código do DLSSNR-AMD. Com ela, **Memory**, **Reuse bottleneck** e a máscara de pele da rede (**Skin texture**, **Clean skin shadows**, **Skin softening**, **Tone and structure per region**) também funcionam. Os níveis com camadas int4 (rede otimizada do Preset A em Balanced, Performance ou Ultra; a do Preset B em Ultra) ainda usam o DLSSNR-AMD do PengVIn, sem essas funções. As redes otimizadas também, se o PengVIn tiver instalado uma versão do DLSSNR-AMD diferente da 0.1.1.
 - Os **Preset** A e B rodam os modelos que você instalou no PengVIn. Se faltar um, roda o outro.
 
 Ao contar como foi, diga a placa, a versão do Mesa, o FPS com o NR ligado e desligado, e se a imagem ficou certa. As linhas `F5-METER` do registro agora dizem quanto do tempo vai para cada etapa.
@@ -57,6 +57,15 @@ O atualizador do PengVIn só atualiza a versão oficial e depois reabre essa, se
 ## Usar
 
 Abra **PengVIn with F5** no menu de aplicativos. O efeito já vem ligado: a opção **Neural Rendering** do próprio PengVIn não importa mais aqui (só na AMD). No jogo, **Insert** abre o menu do F5, e **Enable Neural Rendering** liga e desliga o efeito. O PengVIn oficial continua como estava, e os jogos salvos são os mesmos.
+
+Desde a 0.6.1 o menu tem dois layouts, com o visual do próprio PengVIn:
+
+- **Simple** é o que abre primeiro. Tem os ajustes do dia a dia: ligar e desligar, qualidade, estilo, força, desempenho, o HUD e o próprio menu, e mostra quanto o Neural Rendering está custando.
+- **Advanced** é o menu completo, com todas as páginas e opções. O cartão vermelho **Advanced**, no topo de **Status & Presets**, abre esse menu, e o cartão **Simple**, no mesmo lugar, volta. A escolha fica guardada.
+
+As opções citadas abaixo ficam no **Advanced**. O painel pequeno antigo e os temas continuam lá, na aba **Menu**. Com o menu aberto, o controle também funciona: direcional, A, B, e L1/R1 para trocar de aba. Ele continua abrindo com **Insert**.
+
+O menu também pode ficar em português: ele vem em inglês, e **Menu** > **Menu language** (no Advanced, **Misc**) troca. Os termos comuns entre jogadores ficam em inglês. Este texto usa os nomes em inglês.
 
 - **NR Pass at** escolhe onde o efeito roda. **Before Super Resolution** é o mais leve. **After** e **Finished Picture** rodam no tamanho da tela e custam bem mais.
 - **Preset** escolhe a rede. O **Preset A** é o maior e mais antigo: muda mais o ambiente e a luz, e custa cerca de 70% mais tempo por passe. O **Preset B** é o novo, mais leve. **Default** roda o B.
@@ -84,15 +93,15 @@ A melhor forma do F5 de rodar a rede em resolução menor, agora na NVIDIA e na 
 
 No Windows o estabilizador é um DLSS próprio do F5, o que não é possível aqui. Este porte tem um próprio, que não precisa de nenhuma biblioteca da NVIDIA. Não é DLSS e não fica exatamente igual à versão do Windows.
 
-- Roda com 1 passe, sem **Compress screen edges** e sem **Reuse detail**. Fora disso roda o **Matched residual**, e o menu diz por quê.
+- Desde a 0.6.1 roda com vários passes (testado com 1, 2 e 3) e junto do **Compress screen edges**. Não roda com **Reuse detail**: ali roda o **Matched residual**, e o menu diz por quê.
 - **Also at 100% and above** usa o estabilizador também na resolução cheia.
-- Gasta um pouco de memória de vídeo: pelo cálculo, cerca de 70 MB em 1440p com 67% e até 330 MB em 4K com 100%.
+- Gasta um pouco de memória de vídeo: em 1440p com 67%, cerca de 80 MB a mais que o **Matched residual** com o estabilizador desligado, e cerca de 140 MB a mais com ele ligado.
 
 ## O que ainda não se sabe
 
 - Com que velocidade roda fora da RTX 5070, e se funciona nas placas ainda não testadas. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
 - A saída em monitor HDR não foi testada.
-- O Superior Scaling e as outras mudanças da 0.6.0 foram conferidos em bancada, ainda não num jogo.
+- As últimas mudanças da 0.6.1 (os dois layouts do menu, o Superior Scaling com vários passes, o uso menor de memória e a correção da AMD) foram conferidas em bancada, ainda não num jogo.
 - Jogos que fazem o upscaling numa fila de compute só funcionam com **Finished Picture**; o registro avisa.
 - A máscara de pele pode pegar manchas pequenas que não são pele, como roupa clara ou madeira.
 - Ainda pode ficar um rastro fraco atrás do que se move, mais ainda com 2 ou mais passes.

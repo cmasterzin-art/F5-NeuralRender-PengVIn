@@ -1,0 +1,16 @@
+diff --git a/Source/Core/ElementText.cpp b/Source/Core/ElementText.cpp
+index fe1dd2e05759f45738ed4b846995b5139249ed71..381ab364675a76906ccb0042371d1d450af4a28f 100644
+--- a/Source/Core/ElementText.cpp
++++ b/Source/Core/ElementText.cpp
+@@ -680,7 +680,10 @@ static bool BuildToken(String& token, const char*& token_begin, const char* stri
+ 		{
+ 			if (text_transformation == Style::TextTransform::Uppercase)
+ 			{
+-				if (character >= 'a' && character <= 'z')
++				// F5: the accented letters of Latin-1 too (Portuguese): the second byte of U+00E0..U+00FE after 0xC3
++				const unsigned char byte = static_cast<unsigned char>(character);
++				if ((character >= 'a' && character <= 'z') ||
++					(byte >= 0xA0 && byte <= 0xBE && byte != 0xB7 && !token.empty() && static_cast<unsigned char>(token.back()) == 0xC3))
+ 					character += ('A' - 'a');
+ 			}
+ 			else if (text_transformation == Style::TextTransform::Lowercase)

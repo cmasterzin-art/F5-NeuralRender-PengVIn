@@ -1,10 +1,10 @@
 #version 460
 // Superior Scaling's temporal stabilizer where no private DLSS exists: steadies the signed edit (the network's answer minus its input) at the
 // network's raster, on any vendor. ENCODE: the edit and the guides of this frame. STEADY: that edit against its own last result, moved to where
-// it is now. The edit is flat almost everywhere, so its colour cannot tell whose it was: depth and the input's brightness say so.
-// Bindings as DlssNrSuperior_Vk lays them out (t0-t3: 1-4, u0: 5, u1: 6). SPDX-License-Identifier: GPL-3.0-only
+// it is now. LIFT: the result at the frame's size. The edit is flat almost everywhere, so its colour cannot tell whose it was: depth and the input's brightness say so.
+// Bindings as DlssNrSuperior_Vk lays them out (t0-t3: 1-4, t4: 9, u0: 5, u1: 6). SPDX-License-Identifier: GPL-3.0-only
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(std140, binding = 0) uniform Params { uvec2 size; vec2 scale; uint inverted, fresh; float most, width, least, exact; };
+layout(std140, binding = 0) uniform Params { uvec2 size; vec2 scale, shift; uint inverted, fresh; float most, width, least, exact; uint again; float soft; }; // size: of the network's raster
 vec4 finite(vec4 c, vec4 other) { return mix(c, other, bvec4(isnan(c.r) || isinf(c.r), isnan(c.g) || isinf(c.g), isnan(c.b) || isinf(c.b), isnan(c.a) || isinf(c.a))); }
 #ifdef ENCODE
 layout(binding = 1) uniform sampler2D proxy; layout(binding = 2) uniform sampler2D answer; layout(binding = 3) uniform sampler2D motion; layout(binding = 4) uniform sampler2D depth;
@@ -12,31 +12,31 @@ layout(binding = 5, rgba16f) uniform writeonly image2D edit; layout(binding = 6,
 void main() {
   const ivec2 p = ivec2(gl_GlobalInvocationID.xy); if (any(greaterThanEqual(p, ivec2(size)))) return;
   const vec4 a = finite(texelFetch(proxy, p, 0), vec4(0.)), b = finite(texelFetch(answer, p, 0), a);
-  const vec2 raw = texelFetch(motion, p, 0).rg * scale; const float z = texelFetch(depth, p, 0).r;
+  const vec2 raw = texelFetch(motion, p, 0).rg * scale + shift; const float z = texelFetch(depth, p, 0).r;
   const bool moves = !any(isnan(raw)) && !any(isinf(raw)) && all(lessThan(abs(raw), vec2(16384.))), deep = z >= 0. && z <= 1.; // a NaN is neither
   imageStore(edit, p, vec4(clamp(b.rgb - a.rgb, -65504., 65504.), 1.));
   imageStore(guide, p, vec4(moves ? raw : vec2(0.), deep && moves ? (inverted != 0 ? z : 1. - z) : -1., clamp(dot(a.rgb, vec3(.25, .5, .25)), 0., 64.)));
 }
-#else
-layout(binding = 1) uniform sampler2D edit; layout(binding = 2) uniform sampler2D guide; layout(binding = 3) uniform sampler2D last; layout(binding = 4) uniform sampler2D lastGuide;
-layout(binding = 5, rgba16f) uniform writeonly image2D next; // rgb the steadied edit, a how many frames it holds
+#elif defined(STEADY)
+layout(binding = 1) uniform sampler2D edit; layout(binding = 2) uniform sampler2D guide; layout(binding = 3) uniform sampler2D last; layout(binding = 4) uniform sampler2D lastGuide; layout(binding = 9) uniform sampler2D lastAge;
+layout(binding = 5, rgba16f) uniform writeonly image2D next; // rgb the steadied edit, a the input's brightness held the same way: LIFT needs the pair
+layout(binding = 6, r32f) uniform writeonly image2D age; // how many frames it holds
 vec3 to(vec3 c) { return vec3(dot(c, vec3(.25, .5, .25)), .5 * (c.r - c.b), dot(c, vec3(-.25, .5, -.25))); }
 vec3 from(vec3 c) { const float t = c.x - c.z; return vec3(t + c.y, c.x + c.z, t - c.y); }
 vec4 old(vec2 at) { // a cubic in five taps, a little sharper than Catmull-Rom: every frame reads the last one between its pixels again
   const float s = .6; const vec2 full = vec2(size), c = floor(at - .5) + .5, t = at - c, w0 = -s * t * (1. - t) * (1. - t), w3 = -s * t * t * (1. - t), w1 = 1. + t * t * ((2. - s) * t - (3. - s)), w2 = 1. - w0 - w1 - w3, wc = w1 + w2;
   const vec2 a = (c - 1.) / full, m = (c + w2 / wc) / full, b = (c + 2.) / full; const float l = w0.x * wc.y, u = w0.y * wc.x, k = wc.x * wc.y, r = w3.x * wc.y, d = w3.y * wc.x;
-  const vec4 mid = textureLod(last, m, 0.);
-  return vec4((l * textureLod(last, vec2(a.x, m.y), 0.).rgb + u * textureLod(last, vec2(m.x, a.y), 0.).rgb + k * mid.rgb + r * textureLod(last, vec2(b.x, m.y), 0.).rgb + d * textureLod(last, vec2(m.x, b.y), 0.).rgb) / (l + u + k + r + d), mid.a);
+  return (l * textureLod(last, vec2(a.x, m.y), 0.) + u * textureLod(last, vec2(m.x, a.y), 0.) + k * textureLod(last, m, 0.) + r * textureLod(last, vec2(b.x, m.y), 0.) + d * textureLod(last, vec2(m.x, b.y), 0.)) / (l + u + k + r + d);
 }
 float apart(float z, float low, float high, float slack) { return 1. - smoothstep(.08, .2, max(max(low - z, z - high) - slack, 0.) / max(max(z, high), 1e-6)); } // 1: the same surface
 void main() {
   const ivec2 p = ivec2(gl_GlobalInvocationID.xy), top = ivec2(size) - 1; if (any(greaterThan(p, top))) return;
   const vec3 mine = texelFetch(edit, p, 0).rgb; const vec4 here = texelFetch(guide, p, 0); const vec2 at = vec2(p) + .5 + here.xy;
-  if (fresh != 0 || here.z < 0. || any(lessThan(at, vec2(0.))) || any(greaterThan(at, vec2(size)))) { imageStore(next, p, vec4(mine, 1.)); return; }
-  vec3 sum = vec3(0.), squares = vec3(0.); float dark = here.w, bright = here.w, low = here.z, high = here.z; float side[4];
+  if (fresh != 0 || here.z < 0. || any(lessThan(at, vec2(0.))) || any(greaterThan(at, vec2(size)))) { imageStore(next, p, vec4(mine, here.w)); imageStore(age, p, vec4(1.)); return; }
+  vec3 sum = vec3(0.), squares = vec3(0.); float light = 0., dark = here.w, bright = here.w, low = here.z, high = here.z; float side[4];
   for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
     const ivec2 q = clamp(p + ivec2(x, y), ivec2(0), top); const vec3 c = to(texelFetch(edit, q, 0).rgb); const vec4 g = texelFetch(guide, q, 0);
-    sum += c; squares += c * c; dark = min(dark, g.w); bright = max(bright, g.w); if (g.z >= 0.) { low = min(low, g.z); high = max(high, g.z); }
+    sum += c; squares += c * c; light += g.w; dark = min(dark, g.w); bright = max(bright, g.w); if (g.z >= 0.) { low = min(low, g.z); high = max(high, g.z); }
     if (x == 0 && y != 0) side[y < 0 ? 0 : 1] = abs(g.z - here.z); if (y == 0 && x != 0) side[x < 0 ? 2 : 3] = abs(g.z - here.z);
   }
   // The same surface as then: as near, within what its own slope explains. At a silhouette, whose depth moves with the title's jitter, a neighbour's
@@ -47,12 +47,28 @@ void main() {
     was += w * g.w; if (g.z >= 0.) { same += w * apart(g.z, here.z, here.z, slope); edge += w * apart(g.z, low, high, slope); }
   }
   // ... and as bright as something around it now
-  const float other = max(was - bright, dark - was) - .25 * (bright - dark), trust = max(smoothstep(.25, .75, same), .3 * smoothstep(.25, .75, edge)) * (1. - smoothstep(.02, .1, other));
-  const vec4 then = finite(old(at), vec4(mine, 0.)); const vec3 mean = sum / 9., spread = sqrt(max(squares / 9. - mean * mean, vec3(0.))) * width + least;
-  const vec3 before = to(then.rgb), off = (before - mean) / spread; const float out1 = max(abs(off.x), max(abs(off.y), abs(off.z)));
-  const vec3 held = out1 > 1. ? mean + (before - mean) / out1 : before; // towards the mean, so the hue holds
-  // Read between pixels a long memory goes soft, so it is shorter there; on a still picture it is whole
-  const vec2 between = 4. * f * (1. - f); const float longest = most / (1. + 1. * max(between.x, between.y)), frames = clamp(then.a, 0., longest) * trust / (1. + max(out1 - 1., 0.));
-  imageStore(next, p, vec4(mix(mine, from(held), frames / (frames + 1.)), min(frames + 1., most)));
+  const float other = again != 0 ? 8. * abs(was - here.w) : max(was - bright, dark - was) - .25 * (bright - dark), trust = max(smoothstep(.25, .75, same), .3 * smoothstep(.25, .75, edge)) * (1. - smoothstep(.02, .1, other));
+  const vec4 then = finite(old(at), vec4(mine, here.w)); const float count = textureLod(lastAge, at / vec2(size), 0.).r; const vec3 mean = sum / 9., spread = sqrt(max(squares / 9. - mean * mean, vec3(0.))) * width + least;
+  const vec3 before = to(then.rgb), off = (before - mean) / spread; const float out1 = max(max(abs(off.x), max(abs(off.y), abs(off.z))), 1.);
+  const vec4 held = vec4(from(mean + (before - mean) / out1), light / 9. + (then.a - light / 9.) / out1); // towards the mean, so the hue holds
+  // Read between pixels a long memory goes soft. The brightness goes soft with it and LIFT fits the one to the other; without LIFT it is shorter there
+  const vec2 between = 4. * f * (1. - f); const float frames = clamp(count, 0., most / (1. + soft * max(between.x, between.y))) * trust / out1;
+  imageStore(next, p, mix(vec4(mine, here.w), held, frames / (frames + 1.))); imageStore(age, p, vec4(min(frames + 1., most)));
+}
+#elif defined(LIFT)
+// The steadied edit at the frame's own size. Around a pixel the edit is a straight line of the input's brightness (the network changes contrast more than
+// it draws): fitted on the network's raster and read at the frame's own brightness, it follows the detail that raster has lost.
+layout(binding = 1) uniform sampler2D steady; layout(binding = 2) uniform sampler2D frame;
+layout(binding = 5, rgba16f) uniform writeonly image2D full; layout(binding = 6, rgba16f) uniform writeonly image2D none; // none: a picture no pixel looks like, for the resolve's own weights
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy), whole = textureSize(frame, 0), top = ivec2(size) - 1; if (all(equal(p, ivec2(0)))) imageStore(none, p, vec4(100.)); if (any(greaterThanEqual(p, whole))) return;
+  const vec2 at = (vec2(p) + .5) * vec2(size) / vec2(whole) - .5; const ivec2 base = ivec2(floor(at)) - 1; const vec2 off = vec2(base) - at;
+  const float mine = dot(texelFetch(frame, p, 0).rgb, vec3(.25, .5, .25)); vec4 mean = vec4(0.), both = vec4(0.); float sum = 0.;
+  for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) { // a window that ends at nothing, so no pixel shows where its raster lies; what is far brighter or darker is another thing
+    const vec4 c = texelFetch(steady, clamp(base + ivec2(x, y), ivec2(0), top), 0); const vec2 d = off + vec2(x, y), k = 1. - .25 * d * d; const float far = c.a - mine, w = k.x * k.x * k.y * k.y / (1. + 100. * far * far);
+    sum += w; mean += w * c; both += w * c * c.a;
+  }
+  mean /= sum; both = both / sum - mean * mean.a; // each channel's covariance with the brightness, a: that one's variance; the constant keeps the input's own noise out of the slope
+  imageStore(full, p, vec4(mean.rgb + clamp(both.rgb / (max(both.a, 0.) + 2e-4), vec3(-1.), vec3(3.)) * (mine - mean.a), 1.));
 }
 #endif

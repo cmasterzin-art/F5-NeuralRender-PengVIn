@@ -1,5 +1,6 @@
 // F5 as a native PengVIn mod: the original menu (menu/menu_common.cpp) drawn through the host's overlay, opened with
 // F5's own shortcut (Insert). ImGui's draw data goes out as meshes, its textures as canvases; input comes from the host.
+#include "f5_version.h"
 #include "pch.h"
 #include <Config.h>
 #include <Logger.h>
@@ -22,7 +23,8 @@ namespace
 const pengvin_host_api_t* gHost = nullptr;
 std::mutex gInputLock;
 struct Key { bool down = false, pressed = false, released = false; };
-struct Input { std::array<Key, 256> keys; std::array<Key, 5> buttons; float wheel = 0, x = -FLT_MAX, y = -FLT_MAX; std::string text; int lastPressed = 0; bool focused = true; } gIn, gFrame;
+struct Input { std::array<Key, 256> keys; std::array<Key, 5> buttons; float wheel = 0, x = -FLT_MAX, y = -FLT_MAX; std::string text; int lastPressed = 0; bool focused = true; uint32_t pad = 0, padTaps = 0; float stickX = 0, stickY = 0; bool hasPad = false; } gIn, gFrame;
+std::array<pengvin_pad_t, 8> gPads {}; uint32_t gPadsOn = 0;
 float gWidth = 0, gHeight = 0; bool gFailed = false;
 
 void Say(pengvin_log_level_t level, const std::string& s) { if (gHost) gHost->log(gHost->ctx, level, { (const uint8_t*) s.data(), s.size() }); }
@@ -151,6 +153,16 @@ bool OnKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods)
     return open || vk == Config::Instance()->ShortcutKey.value_or_default();
 }
 bool OnMouse(uintptr_t, uint8_t, int32_t, int32_t, int32_t wheel) { std::lock_guard g(gInputLock); if (!Visible()) return false; gIn.wheel += (float) wheel; return true; }
+// Pads drive the menu while it is open; every connected one counts, and the game sees none of their buttons meanwhile
+uint32_t OnPad(uintptr_t, uint32_t slot, bool connected, pengvin_pad_t* pad)
+{
+    if (slot >= gPads.size()) return 0;
+    std::lock_guard g(gInputLock); const uint32_t before = gPads[slot].buttons;
+    gPads[slot] = connected && pad ? *pad : pengvin_pad_t {}; gPadsOn = connected ? gPadsOn | 1u << slot : gPadsOn & ~(1u << slot);
+    gIn.padTaps |= gPads[slot].buttons & ~before; gIn.hasPad = gPadsOn != 0; gIn.pad = 0; gIn.stickX = gIn.stickY = 0;
+    for (const auto& p : gPads) { gIn.pad |= p.buttons; if (std::fabs(p.left_x) > std::fabs(gIn.stickX)) gIn.stickX = p.left_x; if (std::fabs(p.left_y) > std::fabs(gIn.stickY)) gIn.stickY = p.left_y; }
+    return Visible() ? PENGVIN_PAD_ALL_BUTTONS : 0;
+}
 void Shutdown(uintptr_t) { gFailed = true; if (MenuCommon::IsInited()) { State::Instance().isShuttingDown = true; MenuCommon::Shutdown(); } CloseLogger(); }
 }
 
@@ -165,7 +177,7 @@ void BeginFrame(HWND, bool)
     uint32_t held = gHost->input_more.mouse_buttons(gHost->input_more.ctx);
     if (const auto* t = Test(); t && t->x > 0) { gIn.focused = true; gIn.x = t->x; gIn.y = t->y; held = !t->vk && t->step > 3 && t->step < 9; }
     for (int i = 0; i < 5; ++i) { auto& b = gIn.buttons[i]; const bool d = held >> i & 1; b.pressed = d && !b.down; b.released = !d && b.down; b.down = d; }
-    gFrame = gIn; for (auto& k : gIn.keys) k.pressed = k.released = false; gIn.wheel = 0; gIn.text.clear(); gIn.lastPressed = 0;
+    gFrame = gIn; for (auto& k : gIn.keys) k.pressed = k.released = false; gIn.wheel = 0; gIn.text.clear(); gIn.lastPressed = 0; gIn.padTaps = 0;
 }
 void EndFrame(bool) {}
 void ResetMenuInputTransientState() { gFrame.text.clear(); gFrame.wheel = 0; }
@@ -184,6 +196,11 @@ void FeedImGui(bool visible)
     for (int i = 0; i < 5; ++i) io.AddMouseButtonEvent(i, f.buttons[i].down || f.buttons[i].pressed);
     for (int vk = 0; vk < 256; ++vk) if (const auto k = KeyOf(vk); k != ImGuiKey_None) io.AddKeyEvent(k, f.keys[vk].down || f.keys[vk].pressed);
     if (!f.text.empty()) io.AddInputCharactersUTF8(f.text.c_str());
+    io.BackendFlags = f.hasPad ? io.BackendFlags | ImGuiBackendFlags_HasGamepad : io.BackendFlags & ~ImGuiBackendFlags_HasGamepad;
+    static constexpr std::pair<uint32_t, ImGuiKey> kPad[] = { { PENGVIN_PAD_MENU, ImGuiKey_GamepadStart }, { PENGVIN_PAD_VIEW, ImGuiKey_GamepadBack }, { PENGVIN_PAD_A, ImGuiKey_GamepadFaceDown }, { PENGVIN_PAD_B, ImGuiKey_GamepadFaceRight }, { PENGVIN_PAD_X, ImGuiKey_GamepadFaceLeft }, { PENGVIN_PAD_Y, ImGuiKey_GamepadFaceUp }, { PENGVIN_PAD_DPAD_UP, ImGuiKey_GamepadDpadUp }, { PENGVIN_PAD_DPAD_DOWN, ImGuiKey_GamepadDpadDown }, { PENGVIN_PAD_DPAD_LEFT, ImGuiKey_GamepadDpadLeft }, { PENGVIN_PAD_DPAD_RIGHT, ImGuiKey_GamepadDpadRight }, { PENGVIN_PAD_LEFT_SHOULDER, ImGuiKey_GamepadL1 }, { PENGVIN_PAD_RIGHT_SHOULDER, ImGuiKey_GamepadR1 }, { PENGVIN_PAD_LEFT_THUMB, ImGuiKey_GamepadL3 }, { PENGVIN_PAD_RIGHT_THUMB, ImGuiKey_GamepadR3 } };
+    for (const auto& [bit, key] : kPad) io.AddKeyEvent(key, ((f.pad | f.padTaps) & bit) != 0);
+    const auto stick = [&](ImGuiKey key, float v) { v = std::clamp((v - 0.25f) / 0.7f, 0.0f, 1.0f); io.AddKeyAnalogEvent(key, v > 0.1f, v); };
+    stick(ImGuiKey_GamepadLStickLeft, -f.stickX); stick(ImGuiKey_GamepadLStickRight, f.stickX); stick(ImGuiKey_GamepadLStickUp, f.stickY); stick(ImGuiKey_GamepadLStickDown, -f.stickY);
 }
 }
 
@@ -215,6 +232,6 @@ extern "C" __attribute__((visibility("default"))) bool pengvin_mod_entry(const p
         for (int i = 0; i < 300; ++i) { s.frameTimes.push_back(0.0); s.upscaleTimes.push_back(0.0); }
     }
     catch (const std::exception& e) { Say(PENGVIN_LOG_ERROR, std::string("F5 could not start: ") + e.what()); return false; }
-    cb->overlay = Overlay; cb->on_key = OnKey; cb->on_mouse = OnMouse; cb->shutdown = Shutdown;
-    Say(PENGVIN_LOG_INFO, "F5 v0.1.43 (Linux port): settings in " + Util::DllPath().parent_path().string()); return true;
+    cb->overlay = Overlay; cb->on_key = OnKey; cb->on_mouse = OnMouse; cb->on_gamepad = OnPad; cb->shutdown = Shutdown;
+    Say(PENGVIN_LOG_INFO, "F5 " F5_PORT_VERSION " (Linux port of v0.1.43): settings in " + Util::DllPath().parent_path().string()); return true;
 }

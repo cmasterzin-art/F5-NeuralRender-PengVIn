@@ -22,22 +22,28 @@ struct Frame
     bool reset = false; // the model's history was reset this frame
     bool depthInverted = false;
     bool haveDepth = false;
+    bool jittered = false; // the title's vectors carry its camera's jitter, which is this in parts of the picture
+    float jitterX = 0.f, jitterY = 0.f;
     const NVSDK_NGX_Resource_VK* gameMotion = nullptr;
     float gameMvX = 1.f, gameMvY = 1.f;
     DlssNr::GuideExtent reference {};
     unsigned outputWidth = 0, outputHeight = 0;
+    OwnedImage* spare = nullptr; // one of the frame's size that nothing else needs before the resolve is done
 };
 
 struct Params // superior_temporal.comp
 {
     uint32_t w = 0, h = 0;
-    float scaleX = 1.f, scaleY = 1.f;
+    float scaleX = 1.f, scaleY = 1.f, shiftX = 0.f, shiftY = 0.f; // of the vectors, to pixels of that raster
     uint32_t inverted = 0, fresh = 0;
     float most = 0.f, width = 0.f, least = 0.f, exact = 0.f; // frames held; how far the last edit may be from this one's surroundings; depth's step
+    uint32_t again = 0; // the last picture, presented once more
+    float soft = 0.f;   // how much shorter the memory is where it is read between pixels
 };
-static_assert(sizeof(Params) == 40);
+static_assert(sizeof(Params) == 56);
 
 constexpr auto kStale = std::chrono::milliseconds(300); // an older picture is not this one's last
+constexpr auto kAgain = std::chrono::milliseconds(250); // the host's guides are the last ones' for so long
 constexpr unsigned kFailuresAllowed = 3;                // dispatches in a row
 
 enum class Off { No, Passes, Memory, Dispatch }; // why it does not run until the size, the preset or the selection changes
@@ -45,12 +51,14 @@ Off off = Off::No;
 std::atomic<bool> srUnavailable { false }; // never here: nothing it needs belongs to NVIDIA
 bool privateBroken = false;                // its passes would not build: Off, until Superior is selected again
 OwnedImage edit;                           // this frame's signed edit
-OwnedImage guide[2], history[2];           // motion, nearness and brightness; the steadied edit and how many frames it holds
+OwnedImage guide[2], history[2], age[2];   // motion, nearness and brightness; the steadied edit with its brightness; how many frames it holds
+OwnedImage full, none;                     // that edit at the frame's size; one pixel that looks like nothing
 unsigned turn = 0, failures = 0, preset = 0;
 uint32_t builtW = 0, builtH = 0;
-bool resetNext = true, builtInverted = false;
+bool resetNext = true, builtInverted = false, liftFailed = false;
 VkDevice ownerDevice = VK_NULL_HANDLE;
-std::chrono::steady_clock::time_point steppedAt {};
+std::chrono::steady_clock::time_point steppedAt {}, movedAt {}; // the last step; the last with vectors
+float jitterX = 0.f, jitterY = 0.f;                             // of that one
 
 void Say(const char* text)
 {
@@ -61,7 +69,7 @@ void Say(const char* text)
 
 template <class F> void Each(F&& f)
 {
-    for (OwnedImage* img : { &edit, &guide[0], &guide[1], &history[0], &history[1] })
+    for (OwnedImage* img : { &edit, &guide[0], &guide[1], &history[0], &history[1], &age[0], &age[1], &full, &none })
         f(*img);
 }
 
@@ -71,6 +79,7 @@ void Forget()
 {
     off = Off::No;
     failures = 0;
+    liftFailed = false;
     builtW = builtH = 0;
     resetNext = true;
 }
@@ -107,12 +116,18 @@ void Release(bool deviceAlive)
 
 void ShutdownOwnCore(bool, VkDevice) {} // no NGX core is ever started here
 
+// Below the frame's size the edit is taken there by a pass of ours; Compare's zoom and the debug views read the network's raster themselves.
+bool Lifts(const DlssNrConstants& resolve, uint32_t w, uint32_t h, uint32_t width, uint32_t height)
+{
+    return w < width && h < height && resolve.DebugView == 0 && resolve.CompareMode != 1;
+}
+
 bool Create(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 {
     builtW = w;
     builtH = h;
     resetNext = true;
-    const Blob blobs[] = { Blob::SteadyEncode, Blob::Steady, Blob::LowSigned, Blob::ResolveHdr, Blob::ResolveSdr };
+    const Blob blobs[] = { Blob::SteadyEncode, Blob::Steady, Blob::Lift, Blob::LowSigned, Blob::ResolveHdr, Blob::ResolveSdr };
     if (!pass->Build(cmd, blobs, std::size(blobs)))
     {
         off = Off::Passes;
@@ -122,7 +137,10 @@ bool Create(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     }
 
     bool ok = true;
-    Each([&](OwnedImage& img) { ok = ok && CreateImage(img, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, true); });
+    for (OwnedImage* img : { &edit, &guide[0], &guide[1], &history[0], &history[1] })
+        ok = ok && CreateImage(*img, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, true);
+    for (OwnedImage& img : age)
+        ok = ok && CreateImage(img, w, h, VK_FORMAT_R32_SFLOAT, true);
     if (!ok)
     {
         Each([](OwnedImage& img) { DestroyImage(img); });
@@ -136,7 +154,7 @@ bool Create(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 
 // Steadies this frame's pair. Returns the signed residual (at the model's raster, readable), or null when this frame composes the raw answer: the
 // stabilizer is off, or cannot run and has said why.
-OwnedImage* Step(VkCommandBuffer cmd, const Config& cfg, const Frame& in, OwnedImage& proxy, OwnedImage& answer)
+OwnedImage* Step(VkCommandBuffer cmd, const Config& cfg, const Frame& in, OwnedImage& proxy, OwnedImage& answer, bool lifts)
 {
     const unsigned w = proxy.width, h = proxy.height, wanted = Sup::Preset(cfg.DlssNrSuperiorScalingPreset.value_or_default());
 
@@ -155,7 +173,9 @@ OwnedImage* Step(VkCommandBuffer cmd, const Config& cfg, const Frame& in, OwnedI
         return without("");
     if (off == Off::No && !privateBroken && !in.haveDepth)
         return without("The game gives no readable depth here, so the temporal stabilizer waits.");
-    if (off == Off::No && !privateBroken && in.mvX == 0.f && in.mvY == 0.f) // the host's word for a picture without vectors
+    const auto now = std::chrono::steady_clock::now();
+    const bool again = in.mvX == 0.f && in.mvY == 0.f; // the host's word for a picture without vectors: the last one once more, or one it knows nothing of
+    if (off == Off::No && !privateBroken && again && (resetNext || now - movedAt > kAgain))
         return without("There are no motion vectors for this picture, so the temporal stabilizer waits.");
     if (off == Off::No && !privateBroken && builtW == 0)
         Create(cmd, w, h);
@@ -166,13 +186,26 @@ OwnedImage* Step(VkCommandBuffer cmd, const Config& cfg, const Frame& in, OwnedI
     if (off == Off::Dispatch)
         return without("The temporal stabilizer failed and is off until Superior Scaling is selected again.");
 
-    const auto now = std::chrono::steady_clock::now();
     const bool strong = preset == Sup::TransformerK;
     Params c;
     c.w = w;
     c.h = h;
     c.scaleX = in.mvX;
     c.scaleY = in.mvY;
+    if (in.jittered && !again && !resetNext) // as FSR takes it out: the vectors hold the last jitter minus this one
+    {
+        const float x = (in.jitterX - jitterX) * w, y = (in.jitterY - jitterY) * h;
+        if (std::abs(x) < 2.f && std::abs(y) < 2.f)
+            c.shiftX = x, c.shiftY = y;
+    }
+    c.again = again;
+    c.soft = lifts ? 0.f : 1.f;
+    if (!again)
+    {
+        movedAt = now;
+        jitterX = in.jitterX;
+        jitterY = in.jitterY;
+    }
     c.inverted = in.depthInverted;
     c.fresh = resetNext || in.reset || builtInverted != in.depthInverted || now - steppedAt > kStale;
     c.most = strong ? 16.f : 6.f;
@@ -200,7 +233,7 @@ OwnedImage* Step(VkCommandBuffer cmd, const Config& cfg, const Frame& in, OwnedI
         return pass->Dispatch(cmd, blob, &c, sizeof(c), (w + 7) / 8, (h + 7) / 8, reads, to.view, also ? also->view : VK_NULL_HANDLE);
     };
     if (!run(Blob::SteadyEncode, { &proxy, &answer, &motion, &depth }, edit, &here) ||
-        !run(Blob::Steady, { &edit, &here, &last, &there }, next, nullptr))
+        !run(Blob::Steady, { &edit, &here, &last, &there, &age[turn ^ 1u] }, next, &age[turn]))
     {
         if (++failures >= kFailuresAllowed)
         {
@@ -216,13 +249,46 @@ OwnedImage* Step(VkCommandBuffer cmd, const Config& cfg, const Frame& in, OwnedI
     Say("");
     return &next;
 }
+
+// The steadied edit at the frame's size, in `spare` where there is one. Null: the resolve enlarges it itself.
+OwnedImage* Lift(VkCommandBuffer cmd, OwnedImage& steady, OwnedImage& frame, OwnedImage* spare)
+{
+    const bool lent = spare && spare->Valid() && spare->width == frame.width && spare->height == frame.height && spare->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+    OwnedImage& to = lent ? *spare : full;
+    if (!none.Valid())
+        liftFailed = liftFailed || !CreateImage(none, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT, true);
+    if (!lent && (full.width != frame.width || full.height != frame.height))
+    {
+        if (full.Valid())
+            Drain(g_vk.device);
+        DestroyImage(full);
+        liftFailed = liftFailed || !CreateImage(full, frame.width, frame.height, VK_FORMAT_R16G16B16A16_SFLOAT, true);
+    }
+    if (liftFailed)
+        return nullptr;
+    Params c;
+    c.w = steady.width;
+    c.h = steady.height;
+    Transition(cmd, steady, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Transition(cmd, frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Transition(cmd, to, VK_IMAGE_LAYOUT_GENERAL);
+    Transition(cmd, none, VK_IMAGE_LAYOUT_GENERAL);
+    Reads reads {};
+    reads[0] = { steady.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    reads[1] = { frame.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    if (!pass->Dispatch(cmd, Blob::Lift, &c, sizeof(c), (frame.width + 7) / 8, (frame.height + 7) / 8, reads, to.view, none.view))
+        return nullptr;
+    return &to;
+}
 } // namespace Private
 
 // The steadied edit where there is one, else the raw answer through the composition Off uses.
 bool Compose(VkCommandBuffer cmd, const Config& cfg, const DlssNrConstants& resolve, float workScale, unsigned int width, unsigned int height,
              OwnedImage& proxy, OwnedImage& answer, OwnedImage& keep, VkImageView exposureView, VkImageView target, const Private::Frame& frame)
 {
-    OwnedImage* residual = Private::Step(cmd, cfg, frame, proxy, answer);
-    return Finish(cmd, cfg, resolve, workScale, width, height, proxy, residual ? *residual : answer, residual != nullptr, keep, exposureView, target);
+    const bool lifts = Private::Lifts(resolve, proxy.width, proxy.height, width, height);
+    OwnedImage* residual = Private::Step(cmd, cfg, frame, proxy, answer, lifts);
+    OwnedImage* lifted = residual && lifts ? Private::Lift(cmd, *residual, g_vk.proxy, frame.spare) : nullptr;
+    return Finish(cmd, cfg, resolve, workScale, width, height, proxy, residual ? *residual : answer, residual != nullptr, keep, exposureView, target, lifted, &Private::none);
 }
 } // namespace SuperiorVk

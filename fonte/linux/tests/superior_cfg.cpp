@@ -6,7 +6,7 @@ extern "C" void bench_set(void* so, const char* key, float v)
 {
     auto at = (Config* (*) ()) dlsym(so, "_ZN6Config8InstanceEv"); if (!at) return; auto& c = *at(); const std::string k = key;
     if (k == "Preset") c.DlssNrSuperiorScalingPreset = (uint32_t) v; else if (k == "Transfer") c.DlssNrTransfer = (uint32_t) v; else if (k == "Scale") c.DlssNrWorkingScale = v; else if (k == "Enabled") c.DlssNrEnabled = v != 0;
-    else if (k == "Native") c.DlssNrSuperiorAtNative = v != 0; else if (k == "Passes") c.DlssNrPasses = (uint32_t) v; else if (k == "Edges") c.DlssNrSpatialCompression = v != 0; else if (k == "Reuse") c.DlssNrDetailReuse = v != 0;
+    else if (k == "Vit") c.DlssNrVitEvery = (uint32_t) v; else if (k == "Native") c.DlssNrSuperiorAtNative = v != 0; else if (k == "Passes") c.DlssNrPasses = (uint32_t) v; else if (k == "Model") c.DlssNrPreset = (uint32_t) v; else if (k == "Edges") c.DlssNrSpatialCompression = v != 0; else if (k == "Reuse") c.DlssNrDetailReuse = v != 0;
 }
 extern "C" void bench_status(void* so, char* out, size_t n)
 {

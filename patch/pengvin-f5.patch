@@ -43,7 +43,7 @@ index 6b014e4d9594cb06c66c2686f351f5c60be72d3d..5d9c51154726c2f94b09e46907cabbe4
              (settings.driver.gpu, loaded.driver.clone())
          };
 diff --git a/apps/pengvin/src/gui/view.rs b/apps/pengvin/src/gui/view.rs
-index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..9f5adf645eb3990e270b8a1f2a914a6560916d4f 100644
+index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c71cffd3c2 100644
 --- a/apps/pengvin/src/gui/view.rs
 +++ b/apps/pengvin/src/gui/view.rs
 @@ -46,6 +46,8 @@ pub struct Loaded {
@@ -80,7 +80,7 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..9f5adf645eb3990e270b8a1f2a914a65
                  native_dlss: files.native,
                  now,
                  preview,
-@@ -270,7 +277,7 @@ pub(super) fn neural_rendering_issue(supported: bool, installed: bool) -> Option
+@@ -270,12 +277,13 @@ pub(super) fn neural_rendering_issue(supported: bool, installed: bool) -> Option
      })
  }
  
@@ -89,14 +89,12 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..9f5adf645eb3990e270b8a1f2a914a65
      use crate::settings::{FrameGeneration, NeuralLayers, NeuralModel};
      let display = &resolved.settings.display;
      let fsr_path = resolved.settings.paths.fsr4();
-@@ -284,6 +291,7 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
-     let fsr_paces = display.fsr_paced || fsr_motion_on || mfg || display.hud;
-     entries.retain(|entry| match entry.key.as_str() {
-         key if layout::find(key).is_some_and(|(row, _)| row.ui == layout::Ui::Hidden) => false,
-+        key if f5 && key.starts_with("display.neural_") => false,
-         shared::NEURAL_RENDERING => true,
-         shared::NEURAL_MODEL => display.neural_rendering && neural_model.is_some() && NeuralModel::ALL.iter().filter(|model| neural.as_ref().is_some_and(|install| model.installed(install.models))).count() > 1,
-         shared::NEURAL_LAYERS => adjustable && neural_model.is_some_and(NeuralModel::optimized),
+     let neural = pengvin_gpu::vk::dlssnr::inspect(&resolved.settings.paths.dlssnr());
+     let adjustable = display.neural_rendering && neural.as_ref().is_some_and(|install| install.adjustable);
++    entries.retain(|entry| !(f5 && entry.key.starts_with("display.neural_")));
+     let neural_model = neural.as_ref().map(|install| display.neural_model.running(install.models));
+     let fsr_gen = display.frame_generation == FrameGeneration::Fsr;
+     let mfg = fsr_gen && display.frame_generation_frames.get() >= 3;
 @@ -348,6 +356,9 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
                  }
                  entry.shape = Shape::Choice { options, open: true };
