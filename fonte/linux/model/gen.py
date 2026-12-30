@@ -200,30 +200,26 @@ def upsample(k, L, main):
         out.append([tuple(k.mask([k.op('add.rn.f16x2', par[r][j], k.op('mul.rn.f16x2', sk[j][r], g[j])) for r in range(2)], v)) for j in range(4)])
     return out
 def features(k):
-    """Block 0's input: 16 numbers per pixel (noise 3, 1, the picture 3, the last answer moved here 3, style, tone, structure, two more controls, 0)
-    times 16 x 32 weights, summed in order. X = frame.comp's record of the whole field, 8 binary16 a pixel (picture, last answer, -), N = the noise, P = the field's width."""
+    """Block 0's input: 16 numbers per pixel (noise 3, 1, the picture 3, the last answer moved here 3, style, tone, structure, two more controls, 0; C6, C7: what tone and structure gain with a whole skin mask, over 255)
+    times 16 x 32 weights, one product of the tensor cores for every 8 columns. X = frame.comp's record of the whole field, 8 binary16 a pixel (picture, last answer, -), N = the noise, P = the field's width."""
     i, v = k.index('XI', (k.t, 4)); tx = k.op('and.b32', i, 0xffff); ty = k.op('shr.u32', i, 16); M = lambda a, *b: k.op(a, *b, t='f32'); pitch = num(k, 'P')
-    ld = lambda p, n, off: k.o(f"ld.global.v4.f32 {{{','.join(n)}}},[{p}+{off}];"); fr = lambda n: [k.r('f32') for _ in range(n)]
     px = k.op('mad.lo.u32', tx, 4, k.op('and.b32', k.g, 3)); y0 = k.op('mad.lo.u32', ty, 4, k.op('shr.u32', k.g, 2)); F = []
-    controls = [M('ld.global.f32', f'[C+{4 * o}]') for o in range(1, 6)]; controls = [k.h1(M('mul.rn.f32', c, '0f3C000000') if o == 0 else c) for o, c in enumerate(controls)]
+    controls = [M('ld.global.f32', f'[C+{4 * o}]') for o in range(1, 8)]; more = controls[5:]; controls = [k.h1(M('mul.rn.f32', c, '0f3C000000') if o == 0 else c) for o, c in enumerate(controls[:5])]
     for r in range(2):
         at = k.op('mad.lo.u32', k.op('add.u32', y0, 2 * r), pitch, px); X = k.load(4, k.at('X', (at, 16))); b = k.load(2, k.at('N', (at, 8)))
         b = k.f32(b[0]) + k.f32(b[1])[:1]; pic = [f for w in X[:3] for f in k.f32(w)]
         col = [k.h1(M('mul.rn.f32', k.h1(M('sub.rn.f32', c, '0f3F000000')), '0f3E000000')) for c in pic]
-        F.append(b + [None] + col + controls)
-    w = k.at('GU', (k.q, 512)); z = []
+        skin = M('cvt.rn.f32.u32', k.op('shr.u32', X[3], 24)); own = list(controls)   # frame.comp's skin mask in 255ths: Local Tone and Local Structure of this pixel
+        for o in (1, 2): own[o] = k.h1(M('mad.rn.f32', skin, more[o - 1], controls[o]))
+        f = b + [None] + col + own + [k.fz]; one = '0f3F800000'
+        F.append([k.h2(*(one if x is None else x for x in f[n:n + 2])) for n in range(0, 16, 2)])
+    pick = lambda w: (lambda lo, hi: k.op('selp.b32', hi, lo, high))(k.op('selp.b32', w[1], w[0], odd), k.op('selp.b32', w[3], w[2], odd))   # the pair of lane q
+    odd, high = k.r('pred'), k.r('pred'); k.o(f"setp.ne.u32 {odd},{k.op('and.b32', k.q, 1)},0;", f"setp.ne.u32 {high},{k.op('and.b32', k.q, 2)},0;")
+    A = [pick(F[r][o:o + 4]) for o in (0, 4) for r in range(2)]; w = k.at('GU', (k.l, 8)); z = []
     for j in range(4):
-        W = []
-        for c in range(2): e = fr(16); [ld(w, e[o:o + 4], j * 128 + c * 64 + o * 4) for o in range(0, 16, 4)]; W.append(e)
-        e = []
-        for r in range(2):
-            s = []
-            for c in range(2):
-                a = M('mul.rn.f32', F[r][0], W[c][0])
-                for n in range(1, 15): a = M('add.rn.f32', a, W[c][n] if F[r][n] is None else M('mul.rn.f32', F[r][n], W[c][n]))
-                s.append(a)
-            e.append(k.h2(*s))
-        z.append(tuple(k.mask(e, v)))
+        W = k.load(2, w, j * 256); D = [k.r('f32') for _ in range(4)]
+        k.o(f"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {{{','.join(D)}}},{{{','.join(A)}}},{{{','.join(W)}}},{{{','.join([k.fz] * 4)}}};")
+        z.append(tuple(k.mask([k.h2(D[0], D[1]), k.h2(D[2], D[3])], v)))
     return [z]
 
 # ---- kernels

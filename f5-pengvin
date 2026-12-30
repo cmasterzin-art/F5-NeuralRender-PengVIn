@@ -92,7 +92,8 @@ launcher_aberto() {
   return 1
 }
 
-sha_porte=$(cat "$F"/patch/*.patch "$F/f5/SHA256SUMS" | sha256sum | cut -c1-16)
+# Counts this card's network too: changing cards or remaking its files asks for a new install.
+sha_porte=$({ cat "$F"/patch/*.patch "$F/f5/SHA256SUMS"; cat "$F/f5/neural/plan" "$F/f5/neural/plan-a" 2>/dev/null; stat -c %s "$F/f5/neural/data" "$F/f5/neural/data-a" 2>/dev/null; [[ ! -e $F/amd ]] || echo amd; } | sha256sum | cut -c1-16)
 
 # The app menu entry goes through here: after a PengVIn update, F5 is reapplied before opening.
 if [[ $acao == abrir ]]; then
@@ -268,7 +269,9 @@ mkdir -p "$monta/runtime" "$Q/mods" "$D"/{themes,translations,LUTs} &&
   printf '%s %s\n' "$versao" "$sha_porte" >"$monta/versao" || falha 'Could not assemble the profile.'
 
 # F5's themes, translations and LUTs; the ones the user changed stay.
-for pasta in themes translations LUTs; do cp -r --update=none --reflink=auto -- "$F/f5/dados/$pasta/." "$D/$pasta/" 2>>"$log"; done
+# Only newer versions of cp have --update=none; -n asks the same of the older ones.
+novos=(-n); [[ $(cp --help 2>/dev/null) != *'--update[='* ]] || novos=(--update=none)
+for pasta in themes translations LUTs; do cp -r "${novos[@]}" --reflink=auto -- "$F/f5/dados/$pasta/." "$D/$pasta/" 2>>"$log"; done
 
 # Settings and mods start as a copy of the current ones and are independent from then on.
 if [[ ! -e $Q/config.toml ]]; then
@@ -293,7 +296,7 @@ with open(os.open(path + ".novo", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 
     f.write(text)
 os.replace(path + ".novo", path)
 E
-  for mod in "$P"/mods/*/; do [[ ! -d $mod ]] || cp -r --update=none --reflink=auto -- "${mod%/}" "$Q/mods/" 2>>"$log"; done
+  for mod in "$P"/mods/*/; do [[ ! -d $mod ]] || cp -r "${novos[@]}" --reflink=auto -- "${mod%/}" "$Q/mods/" 2>>"$log"; done
 fi
 mkdir -p "$Q/mods/f5"
 [[ -e $Q/mods/f5/mod.toml ]] || cp -- "$F/f5/mod/mod.toml" "$Q/mods/f5/"

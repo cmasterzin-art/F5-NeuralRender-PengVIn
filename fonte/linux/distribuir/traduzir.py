@@ -83,6 +83,8 @@ O jogo está aberto. Feche-o e clique de novo: a compilação já está pronta e
 O launcher do perfil com F5 está aberto. Feche-o e clique de novo: a compilação já está pronta e será rápida. => The launcher of the F5 profile is open. Close it and run this again: the build is done, so it will be quick.
 Montando o perfil => Assembling the profile
 Não foi possível montar o perfil. => Could not assemble the profile.
+# Conta também a rede desta placa: trocar de placa ou refazer os arquivos dela pede instalar de novo. => # Counts this card's network too: changing cards or remaking its files asks for a new install.
+# --update=none só existe no cp mais novo; -n é o mesmo pedido no antigo. => # Only newer versions of cp have --update=none; -n asks the same of the older ones.
 # Temas, traduções e LUTs do F5; os que o usuário mudou ficam. => # F5's themes, translations and LUTs; the ones the user changed stay.
 # As opções e os mods começam como cópia dos atuais e depois seguem independentes. => # Settings and mods start as a copy of the current ones and are independent from then on.
 Não foi possível preparar as opções do perfil. => Could not prepare the profile settings.

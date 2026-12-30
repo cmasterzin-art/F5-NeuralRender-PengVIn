@@ -22,7 +22,8 @@ void main() {
     const ivec2 mv = textureSize(motion, 0), dv = textureSize(depth, 0), g = ivec2(uv * vec2(dv)); ivec2 near = g; float best = texelFetch(depth, g, 0).r;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { const ivec2 k = clamp(g + ivec2(x, y), ivec2(0), dv - 1); const float z = texelFetch(depth, k, 0).r; if (inverted != 0 ? z > best : z < best) { best = z; near = k; } }
     const vec2 v = texelFetch(motion, clamp(ivec2((vec2(near) + .5) / vec2(dv) * vec2(mv)), ivec2(0), mv - 1), 0).rg * scale, there = uv + v;
-    if (!any(isnan(v)) && !any(isinf(v)) && all(greaterThanEqual(there, vec2(0.))) && all(lessThanEqual(there, vec2(1.)))) {
+    const float slow = 1. - smoothstep(1., 6., length(v * vec2(size)));
+    if (slow > 0. && !any(isnan(v)) && !any(isinf(v)) && all(greaterThanEqual(there, vec2(0.))) && all(lessThanEqual(there, vec2(1.)))) {
       vec3 sum = vec3(0.), squares = vec3(0.);
       for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { const vec3 c = at(q + ivec2(x, y), size - 1); sum += c; squares += c * c; }
       const vec3 mean = sum / 9., spread = sqrt(max(squares / 9. - mean * mean, vec3(0.))) * 1.25 + 1.5 / 255.;
@@ -30,7 +31,7 @@ void main() {
       const vec3 held = out1 > 1. ? mean + (before - mean) / out1 : before; // towards the mean, so the hue holds
       // Shimmer shows on what stands still or goes slowly. Beyond that every frame would be read between pixels again and soften the picture (a sixth of
       // its fine detail at 40 pixels a frame), which looks like a trail.
-      rgb = mix(mine, held, keep * (1. - smoothstep(1., 6., length(v * vec2(size)))) / (1. + 1.5 * max(out1 - 1., 0.)));
+      rgb = mix(mine, held, keep * slow / (1. + 1.5 * max(out1 - 1., 0.)));
     }
   }
   imageStore(next, q, vec4(widen(max(from(rgb), vec3(0.))), 1.));

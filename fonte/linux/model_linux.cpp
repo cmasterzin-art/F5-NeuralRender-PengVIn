@@ -98,8 +98,9 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
         const int rc = F5Amd::Record(f->amd, (VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, v, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
         g_answers += rc == 1; return rc >= 0;
     }
+    net.rests = F5Host::restBottom;
     net.told = Config::Instance()->DlssNrMemory.value_or_default();
-    { const auto& k = F5Host::skin; net.skin = { k.on, k.show, k.first, k.last, k.memory, k.detail, k.colour, k.restDetail, k.restColour, k.texture }; }
+    { const auto& k = F5Host::skin; net.skin = { k.on, k.show, k.first, k.last, k.memory, k.detail, k.colour, k.restDetail, k.restColour, k.texture, k.calm, k.soft, k.softRadius, k.softDetail, k.softRed, k.region, k.toneSkin, k.structureSkin }; }
     const auto before = net.completed; if (reset || !net.serial) ++g_resets;
     const int rc = net.record((VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
     ++g_evaluated; g_answers += net.completed - before; if (rc) LOG_ERROR("neural provider: recording failed ({})", rc); return rc == 0;

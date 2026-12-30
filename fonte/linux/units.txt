@@ -52,6 +52,8 @@ shaders/dlssnr/DlssNrSpatial_Vk.cpp
 shaders/dlssnr/DlssNrSuperior_Vk.cpp
 shaders/dlssnr/DlssNr_Vk.cpp
 shaders/f5lut/F5Lut_Common.cpp
+shaders/f5lut/F5Lut_Vk.cpp
+shaders/fakehdr/FakeHdr_Vk.cpp
 shaders/hud_copy/HudCopy_Vk.cpp
 shaders/magnifier/Magnifier_Common.cpp
 shaders/magnifier/Magnifier_Vk.cpp

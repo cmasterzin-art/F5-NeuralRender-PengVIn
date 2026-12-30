@@ -11,6 +11,7 @@ struct Block { VkDevice device; VkDeviceMemory memory; uint64_t size; uint32_t t
 inline std::vector<Block> held, given;
 inline unsigned quiet = 0; // calls since the last change
 inline uint64_t Bytes() { uint64_t n = 0; for (auto& b : held) n += b.size; for (auto& b : given) n += b.size; return n; }
+inline void Purge(VkDevice device) { for (auto i = held.begin(); i != held.end();) if (i->device == device) { vkFreeMemory(device, i->memory, nullptr); i = held.erase(i); } else ++i; }
 inline VkResult Take(VkDevice device, uint64_t size, uint32_t type, VkDeviceMemory* out)
 {
     quiet = 0; auto best = held.end();
@@ -21,7 +22,8 @@ inline VkResult Take(VkDevice device, uint64_t size, uint32_t type, VkDeviceMemo
     const VkMemoryAllocateInfo info { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags, size, type };
     // Blocks that fit nothing give their room back right before the new one is asked for.
     if (size > (4u << 20)) for (auto i = held.begin(); i != held.end();) if (i->device == device && i->size < size) { vkFreeMemory(device, i->memory, nullptr); i = held.erase(i); } else ++i;
-    const VkResult r = vkAllocateMemory(device, &info, nullptr, out);
+    VkResult r = vkAllocateMemory(device, &info, nullptr, out);
+    if (r != VK_SUCCESS && !held.empty()) { Purge(device); r = vkAllocateMemory(device, &info, nullptr, out); }
     if (r == VK_SUCCESS) given.push_back({ device, *out, size, type });
     return r;
 }
@@ -32,5 +34,4 @@ inline void Give(VkDevice device, VkDeviceMemory memory)
     if (i == given.end()) { vkFreeMemory(device, memory, nullptr); return; }
     held.push_back(*i); given.erase(i);
 }
-inline void Purge(VkDevice device) { for (auto i = held.begin(); i != held.end();) if (i->device == device) { vkFreeMemory(device, i->memory, nullptr); i = held.erase(i); } else ++i; }
 }

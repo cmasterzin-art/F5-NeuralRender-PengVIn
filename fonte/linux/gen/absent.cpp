@@ -51,7 +51,6 @@ template <class R> R F5None() { if constexpr (std::is_void_v<R>) return; else if
 F5_ABSENT(0, "_ZN12Amdxc64Hooks22ApplyFlipMeterOverrideEv", Amdxc64Hooks::ApplyFlipMeterOverride)
 F5_ABSENT(1, "_ZN6DlssNr18AutoExposureStatusEv", DlssNr::AutoExposureStatus)
 F5_ABSENT(2, "_ZN6DlssNr11BackendNameEv", DlssNr::BackendName)
-F5_ABSENT(3, "_ZN6DlssNr29CurrentModelResolutionPercentEv", DlssNr::CurrentModelResolutionPercent)
 F5_ABSENT(4, "_ZN6DlssNr16CurrentModelSizeERjS0_", DlssNr::CurrentModelSize)
 F5_ABSENT(5, "_ZN6DlssNr18DeferredDlssStatusB5cxx11Ev", DlssNr::DeferredDlssStatus)
 F5_ABSENT(6, "_ZN6DlssNr17DetailReuseStatusEv", DlssNr::DetailReuseStatus)

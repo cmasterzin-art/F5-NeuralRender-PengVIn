@@ -1,8 +1,19 @@
 diff --git a/OptiScaler/Config.cpp b/OptiScaler/Config.cpp
-index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..e285c05e0d52ecec5c77386734c0a4ab24c214ef 100644
+index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..ed5864eb588b4e97b5854839245c645ac32f6d82 100644
 --- a/OptiScaler/Config.cpp
 +++ b/OptiScaler/Config.cpp
-@@ -1521,6 +1521,11 @@ void Config::ReadDlssNr()
+@@ -1256,6 +1256,10 @@ void Config::ReadDlssNr()
+                 }));
+     DlssNrFinishedGpuWait.set_from_config(readUInt("DlssNr", "FinishedGpuWait"));
+     DlssNrDeferredDlss.set_from_config(readBool("DlssNr", "DeferredDLSS"));
++#ifdef F5_LINUX
++    if (DlssNrDeferredDlss.value_or_default())
++        DlssNrDeferredDlss.set_volatile_value(false); // needs a DLSS of its own, which PengVIn has; the ini keeps the choice
++#endif
+     DlssNrMultiViewScreens.set_from_config(readUInt("DlssNr", "MultiViewScreens"));
+     DlssNrSecondaryFeatures.set_from_config(readUInt("DlssNr", "SecondaryFeatures"));
+     // ResidualFG and ResidualFGApproxCamera are no longer read: NR every second frame through NVIDIA Frame
+@@ -1521,6 +1525,12 @@ void Config::ReadDlssNr()
      DlssNrKernelSet.set_from_config(readString("DlssNr", "KernelSet"));
      DlssNrKernelRegEditing.set_from_config(readBool("DlssNr", "KernelRegEditing"));
      DlssNrIntensity.set_from_config(readFloat("DlssNr", "Intensity"));
@@ -10,11 +21,12 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..e285c05e0d52ecec5c77386734c0a4ab
 +    DlssNrStability.set_from_config(readFloat("DlssNr", "Stability"));
 +    DlssNrMemory.set_from_config(readFloat("DlssNr", "Memory"));
 +    DlssNrSkinTexture.set_from_config(readFloat("DlssNr", "SkinTexture"));
++    DlssNrSkinShade.set_from_config(readFloat("DlssNr", "SkinShade"));
 +#endif
      DlssNrStyle.set_from_config(readUInt("DlssNr", "Style"));
      DlssNrPass2Preset.set_from_config(readUInt("DlssNr", "Pass2Preset"));
      DlssNrPass2Style.set_from_config(readUInt("DlssNr", "Pass2Style"));
-@@ -1864,6 +1869,11 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
+@@ -1864,6 +1874,12 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
      out.SetValue("DlssNr", "KernelSet", c.DlssNrKernelSet.value_for_config_or("").c_str());
      out.SetValue("DlssNr", "KernelRegEditing", GetBoolValue(c.DlssNrKernelRegEditing.value_for_config()).c_str());
      out.SetValue("DlssNr", "Intensity", GetFloatValue(c.DlssNrIntensity.value_for_config()).c_str());
@@ -22,11 +34,25 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..e285c05e0d52ecec5c77386734c0a4ab
 +    out.SetValue("DlssNr", "Stability", GetFloatValue(c.DlssNrStability.value_for_config()).c_str());
 +    out.SetValue("DlssNr", "Memory", GetFloatValue(c.DlssNrMemory.value_for_config()).c_str());
 +    out.SetValue("DlssNr", "SkinTexture", GetFloatValue(c.DlssNrSkinTexture.value_for_config()).c_str());
++    out.SetValue("DlssNr", "SkinShade", GetFloatValue(c.DlssNrSkinShade.value_for_config()).c_str());
 +#endif
      out.SetValue("DlssNr", "Style", GetIntValue(c.DlssNrStyle.value_for_config()).c_str());
      out.SetValue("DlssNr", "Pass2Preset",
                   GetIntValue(c.DlssNrPass2Preset.value_for_config()).c_str());
-@@ -3348,7 +3358,7 @@ bool Config::SaveIni()
+@@ -2172,6 +2188,12 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
+     static const std::pair<std::string_view, void (*)(Config&)> fields[] = {
+         NR_PROFILE_FIELD("RunBeforeSR", DlssNrRunBeforeSr),
+         NR_PROFILE_FIELD("DeferredDLSS", DlssNrDeferredDlss),
++#ifdef F5_LINUX
++        NR_PROFILE_FIELD("Stability", DlssNrStability),
++        NR_PROFILE_FIELD("Memory", DlssNrMemory),
++        NR_PROFILE_FIELD("SkinTexture", DlssNrSkinTexture),
++        NR_PROFILE_FIELD("SkinShade", DlssNrSkinShade),
++#endif
+         NR_PROFILE_FIELD("FinishedPicture", DlssNrFinishedPicture),
+         NR_PROFILE_FIELD("MotionSource", DlssNrMotionSourceOptical),
+         NR_PROFILE_FIELD("Precision", DlssNrPrecision),
+@@ -3348,7 +3370,7 @@ bool Config::SaveIni()
  
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
  
@@ -35,7 +61,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..e285c05e0d52ecec5c77386734c0a4ab
          return false;
  
      savedDlssNr = DlssNrSnapshot();
-@@ -3366,7 +3376,7 @@ bool Config::SaveXeFG()
+@@ -3366,7 +3388,7 @@ bool Config::SaveXeFG()
      auto pathWStr = absoluteFileName.wstring();
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
  
@@ -44,7 +70,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..e285c05e0d52ecec5c77386734c0a4ab
  }
  
  std::optional<std::string> Config::GetRawValue(const char* section, const char* key)
-@@ -3398,7 +3408,7 @@ bool Config::SaveRawValues()
+@@ -3398,7 +3420,7 @@ bool Config::SaveRawValues()
  
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(absoluteFileName.wstring()));
  
@@ -54,7 +80,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..e285c05e0d52ecec5c77386734c0a4ab
  
  void Config::CheckUpscalerFiles()
 diff --git a/OptiScaler/Config.h b/OptiScaler/Config.h
-index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..faf4d5db9269fcd640a542fa33d9a1f371ba84c3 100644
+index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..6ff7981e3bc06962ff5232fb7dcc2193ccaa698f 100644
 --- a/OptiScaler/Config.h
 +++ b/OptiScaler/Config.h
 @@ -300,7 +300,11 @@ class Config
@@ -69,7 +95,7 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..faf4d5db9269fcd640a542fa33d9a1f3
      // Run the NR pass on the upscaler's colour input, at render resolution, immediately before SR.
      // Off preserves the v0.2.0 post-upscale placement. Ray Reconstruction already denoises the frame
      // before either NR seam runs, so this has no effect while RR is active -- RR always forces
-@@ -410,6 +414,11 @@ class Config
+@@ -410,6 +414,12 @@ class Config
      // still runs when chosen.
      CustomOptional<bool> DlssNrKernelRegEditing { false };
      CustomOptional<float> DlssNrIntensity { 1.0f };
@@ -77,11 +103,12 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..faf4d5db9269fcd640a542fa33d9a1f3
 +    CustomOptional<float> DlssNrStability { 0.6f }; // linux/steady.comp
 +    CustomOptional<float> DlssNrMemory { 0.85f };   // linux/model/frame.comp, gain
 +    CustomOptional<float> DlssNrSkinTexture { 1.0f }; // linux/model/frame.comp
++    CustomOptional<float> DlssNrSkinShade { 1.0f };   // linux/model/frame.comp, calm
 +#endif
      // 0 default (standard), 1 natural, 2 cinematic -- the model's own processing profiles.
      CustomOptional<uint32_t> DlssNrStyle { 0 };
      // Optional per-pass model profiles. Pass 1 uses Preset/Style above; an absent override inherits
-@@ -646,7 +655,11 @@ class Config
+@@ -646,7 +656,11 @@ class Config
      // run there yet): read a skin score per token from inside NVIDIA's Neural Rendering model while it runs
      // (dlssnr/ModelTap.h). Read once at start; the menu's checkbox "Read skin from the model" sets it and a restart
      // applies it. Off by default.
@@ -135,7 +162,7 @@ index 1beb28e17b16b9cfeb1bd83f79e1e0d3521de3ef..bf3d7e86cf4ef6681d57d9efd579d004
  
  #define VK_USE_PLATFORM_WIN32_KHR
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
-index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3bdb2bac6 100644
+index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..10c78df64bc0b0032064e9f53c424cbbc58a6c14 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 +++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 @@ -2,6 +2,11 @@
@@ -150,15 +177,19 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
  #include "ModelTap.h"
  #include "DlssNrFeature_Dx12.h"
  #include "DlssNr_FinishedVk.h"
-@@ -13,6 +18,7 @@
+@@ -12,7 +17,11 @@
+ #include <Util.h>
  #include <NVNGX_Parameter.h>
  
++#include <shaders/resource_copy/RC_Vk.h>
  #include <shaders/dlssnr/DlssNr_Vk.h>
 +#include <shaders/dlssnr/DlssNr_SkinMask.h>
++#include <shaders/dlssnr/DlssNr_SkinScatter.h>
++#include <shaders/dlssnr/DlssNr_RegionLook.h>
  #include <shaders/dlssnr/DlssNr_LutVk.h>
  #include <dlssnr/DlssNr_Lut.h>
  #include <dlssnr/DlssNr_LutChainAsync.h>
-@@ -59,6 +65,9 @@
+@@ -59,6 +68,9 @@
  #include <mutex>
  #include <string>
  #include "../shaders/dlssnr/DlssNr_ColourEncoding.h"
@@ -168,7 +199,21 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
  #include "../shaders/dlssnr/DlssNr_ProxyCurve.h"
  #include "DlssNr_ColourEncodingStatus.h"
  
-@@ -365,7 +374,11 @@ void DestroyImage(OwnedImage& img)
+@@ -196,6 +208,13 @@ struct VkState
+     // the model picture's size; freed with the other sized images.
+     OwnedImage styled;
+     OwnedImage styledB;
++#ifdef F5_LINUX
++    OwnedImage held; // Hold frame
++    std::unique_ptr<ResourceCopy_Vk> heldCopy;
++    bool heldActive = false, heldFailed = false;
++    float heldWhite = 1.0f;
++    OwnedImage damped[2]; // Pass feedback: what the next pass gets to see, made on first use
++#endif
+ 
+     uint32_t width = 0;
+     uint32_t height = 0;
+@@ -365,7 +384,11 @@ void DestroyImage(OwnedImage& img)
          vkDestroyImage(g_vk.device, img.image, nullptr);
  
      if (img.memory != VK_NULL_HANDLE)
@@ -180,7 +225,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
  
      img = OwnedImage {};
  }
-@@ -433,7 +446,11 @@ bool CreateImage(OwnedImage& img, uint32_t width, uint32_t height, VkFormat form
+@@ -433,7 +456,11 @@ bool CreateImage(OwnedImage& img, uint32_t width, uint32_t height, VkFormat form
      alloc.memoryTypeIndex = FindMemoryTypeIndex(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
  
      if (alloc.memoryTypeIndex == UINT32_MAX ||
@@ -192,7 +237,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
          vkBindImageMemory(g_vk.device, img.image, img.memory, 0) != VK_SUCCESS)
      {
          LOG_ERROR("DLSS-NR Vulkan: could not back a {}x{} image", width, height);
-@@ -611,6 +628,19 @@ bool LoadForwarder()
+@@ -611,6 +638,19 @@ bool LoadForwarder()
      if (g_vk.forwarder != nullptr)
          return g_vk.init != nullptr && g_vk.create != nullptr && g_vk.evaluate != nullptr;
  
@@ -212,7 +257,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      auto path = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx.dll_dlssnr.dll");
  
      if (!path.has_value())
-@@ -723,6 +753,14 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
+@@ -723,6 +763,14 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
  
  std::optional<std::filesystem::path> FindSnippet()
  {
@@ -227,7 +272,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      auto snippet = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx_dlssnr.dll");
  
      if (!snippet.has_value())
-@@ -811,10 +849,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
+@@ -811,10 +859,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
  // model stays (g_vk.feature is released only with the device or on Retry/off), but NR runs on the bridge's D3D12
  // device, and the menu has to show that route's controls. That is told by the seam going quiet WHILE a bridge is up; a
  // native Vulkan game that stops calling DLSS for a while (a menu, a loading screen) has no bridge and stays native.
@@ -252,17 +297,31 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
  
      // With Finished Picture on and NR enabled, NR on a Vulkan game is the D3D12 engine on the private device
      // (native/NativeDriverVk.cpp); a Vulkan model that is still alive (released after the off delay) is not what runs,
-@@ -1047,6 +1099,9 @@ static void NoteOnVk()
+@@ -898,7 +960,11 @@ Spatial::Published EdgeCompressionStatusVk() { return EdgeCompressionVk::Publish
+ 
+ std::string SuperiorStatusVk() { return SuperiorVk::Status(); }
+ 
++#ifdef F5_LINUX
++bool SuperiorSrUnavailableVk() { return true; } // PengVIn owns NVIDIA's DLSS here, a second one cannot be made
++#else
+ bool SuperiorSrUnavailableVk() { return SuperiorVk::Private::srUnavailable.load(); }
++#endif
+ 
+ unsigned long long VkFrameClock()
+ {
+@@ -1047,6 +1113,11 @@ static void NoteOnVk()
      g_vkOffReleaseTried = false;
  }
  
 +#ifdef F5_LINUX
 +static float g_hostWhite = 1.0f;
++static std::atomic<float> g_appliedWorkScale { 1.0f };
++int DlssNr::CurrentModelResolutionPercent() { return (int) std::lround(g_appliedWorkScale.load() * 100.0f); }
 +#endif
  static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* params, VkInstance instance,
                               VkPhysicalDevice physicalDevice, VkDevice device, bool beforeSr, bool rayReconstruction,
                               bool& applied, bool* handled = nullptr)
-@@ -1054,7 +1109,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1054,7 +1125,13 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      applied = false;
      auto& cfg = *Config::Instance();
  
@@ -272,11 +331,20 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
 +#else
 +    constexpr bool finishedCall = false;
 +#endif
++#ifndef F5_LINUX // Config.cpp keeps it off there: PengVIn owns DLSS
 +    if (cfg.DlssNrDeferredDlss.value_or_default() && !rayReconstruction && !finishedCall)
      {
          static bool warnedDeferred = false;
          if (!warnedDeferred)
-@@ -1082,7 +1142,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1070,6 +1147,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+         return;
+     }
++#endif
+ 
+     ++g_vkSeamCalls;
+     // The native Vulkan path is the one running NR (menu: IsRunningVk); it stays so while NR is switched off, until the
+@@ -1082,7 +1160,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          return;
      }
  
@@ -285,7 +353,35 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      {
          // The native Vulkan model, and Superior Vulkan, may have been built before Finished Picture was switched on:
          // they are not used any more, so they go after the usual off delay (not NoteOnVk: this is the "not running"
-@@ -1452,7 +1512,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1410,7 +1488,27 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     // Above 1 the model supersamples (up to 2x): the proxy is enlarged, the model runs above native,
+     // and superDown averages the answer back. Vulkan matches the D3D12 cap.
+     float workScale = cfg.DlssNrWorkingScale.value_or_default();
++#ifdef F5_LINUX
++    // Auto (post-SR only), as D3D12: the upscaler's own render-to-output ratio. Followed once it has moved and stayed,
++    // since every size is a new network and a title with a dynamic resolution moves it all the time.
++    if (!beforeSr && cfg.DlssNrModelResolutionAuto.value_or_default() && renderWidth && renderHeight && outputWidth && outputHeight)
++    {
++        static float held = 0.0f;
++        static unsigned away = 0;
++        const float ratio = 0.5f * ((float) renderWidth / outputWidth + (float) renderHeight / outputHeight);
++        away = std::fabs(ratio - held) > 0.02f ? away + 1 : 0;
++        if (held == 0.0f || away > 90)
++        {
++            held = std::round(ratio * 100.0f) / 100.0f;
++            away = 0;
++        }
++        workScale = held;
++    }
++#endif
+     workScale = std::isfinite(workScale) ? std::clamp(workScale, 0.25f, 2.0f) : 1.0f;
++#ifdef F5_LINUX
++    g_appliedWorkScale = workScale;
++#endif
+     const uint32_t workWidth = std::max(1u, (uint32_t) (width * workScale + 0.5f));
+     const uint32_t workHeight = std::max(1u, (uint32_t) (height * workScale + 0.5f));
+     const bool reduced = workWidth != width || workHeight != height;
+@@ -1452,7 +1550,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          if (!snippet.has_value())
          {
@@ -297,7 +393,39 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
              return;
          }
  
-@@ -1896,8 +1960,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1566,11 +1668,18 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+     // Resize. The feature is built for a size and has to be rebuilt when the frame OR the working
+     // size changes -- moving the slider is a rebuild, which is why it is compared here.
++#ifdef F5_LINUX
++    g_vk.rayReconstruction = rayReconstruction; // nothing that is built depends on it, and a title may alternate
++#endif
+     bool profileChanged = g_vk.activePasses != passes;
+     for (unsigned int pass = 0; pass < passes; ++pass)
++#ifdef F5_LINUX
++        profileChanged |= g_vk.builtPreset[pass] != Profiles::PassPreset(cfg, pass); // the rest goes to it on every evaluate
++#else
+         profileChanged |= g_vk.builtTuning[pass] != Profiles::PassTuning(cfg, pass) ||
+                           g_vk.builtPreset[pass] != Profiles::PassPreset(cfg, pass) ||
+                           g_vk.builtStyle[pass] != Profiles::PassStyle(cfg, pass);
++#endif
+     // A new weight set rebuilds every pass (an older forwarder cannot serve one: no rebuild for nothing)
+     profileChanged |= g_vk.weightsSelect.Available() &&
+                       g_vk.builtWeightsSet != DlssNr::WeightsRules::BuiltKey(cfg.DlssNrWeightsSetA.value_or_default(),
+@@ -1609,6 +1718,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+         g_vk.lutScratchFailed = false;
+         DestroyImage(g_vk.styled); // recreated at the model picture's size when an input style still wants it
+         DestroyImage(g_vk.styledB);
++#ifdef F5_LINUX
++        DestroyImage(g_vk.held); // a picture of the old size: another is taken
++        g_vk.heldActive = g_vk.heldFailed = false;
++        DestroyImage(g_vk.damped[0]);
++        DestroyImage(g_vk.damped[1]);
++#endif
+ 
+         const VkFormat working = VK_FORMAT_R16G16B16A16_SFLOAT;
+ 
+@@ -1896,8 +2011,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const auto anchors = DlssNrTrim::Parse(cfg.DlssNrGameExposureTrimAnchors.value_or_default());
          const float trim = DlssNrTrim::TrimForKey(anchorKey, cfg.DlssNrWhitePointTrim.value_or_default(), anchors,
                                                    cfg.DlssNrGameExposureTrimPreview.value_or_default());
@@ -308,7 +436,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      }
      else if (requestedWhitePointSource == 3 && (g_vk.autoExposureValue > 1e-8f || g_vk.foundBaseWhitePoint > 0.0f))
      {
-@@ -1912,8 +1976,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1912,8 +2027,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const auto anchors = DlssNrTrim::Parse(cfg.DlssNrAutoExposureTrimAnchors.value_or_default());
          const float trim = DlssNrTrim::TrimForKey(baseWhitePoint, DlssNr::AutoTrimEffective(cfg),
                                                    anchors, cfg.DlssNrAutoExposureTrimPreview.value_or_default());
@@ -319,7 +447,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      }
  
      if (displayWhite)
-@@ -1923,6 +1987,21 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1923,6 +2038,21 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          debugWhitePoint = whitePoint;
      }
  
@@ -341,7 +469,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      static bool saidEncoding = false;
      static uint32_t saidSetting = 0;
  
-@@ -1952,6 +2031,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1952,6 +2082,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      encode.TransferStrength = cfg.DlssNrTransferStrength.value_or_default();
      encode.SkinProtection = cfg.DlssNrSkinProtection.value_or_default();
      encode.ShowSkinMask = cfg.DlssNrShowSkinMask.value_or_default();
@@ -358,12 +486,377 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
      encode.SkinDetail = SkinStrength(cfg.DlssNrSkinDetail.value_or_default());
      encode.SkinColour =
          cfg.DlssNrSkinToneEnabled.value_or_default() ? SkinStrength(cfg.DlssNrSkinColour.value_or_default()) : 0.0f;
-@@ -2882,6 +2971,25 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2256,6 +2396,59 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     // transitioned or written here -- only read, in the layout it arrived in. Skipped entirely without a LutFile.
+     VkImageView encodeSource = colour->Resource.ImageViewInfo.ImageView;
+     VkImageLayout encodeSourceLayout = beforeSr ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
++#ifdef F5_LINUX
++    // Hold frame, as D3D12: the picture NR works on stops at the one of the moment it was asked for, with its white
++    // point, so that a changed setting shows on the same picture. Ahead of the LUT, which can be compared too.
++    if (cfg.DlssNrHoldFrame.value_or_default())
++    {
++        if (!g_vk.heldActive && !g_vk.heldFailed)
++        {
++            if (!g_vk.heldCopy)
++                g_vk.heldCopy = std::make_unique<ResourceCopy_Vk>("DLSS-NR VK held frame", device, physicalDevice);
++            if (g_vk.heldCopy->IsInit() && (g_vk.held.Valid() || CreateImage(g_vk.held, width, height, VK_FORMAT_R16G16B16A16_SFLOAT, true)))
++            {
++                const auto turn = [&](VkImageLayout from, VkImageLayout to)
++                {
++                    VkImageMemoryBarrier b { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
++                    b.srcAccessMask = b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++                    b.oldLayout = from;
++                    b.newLayout = to;
++                    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++                    b.image = colour->Resource.ImageViewInfo.Image;
++                    b.subresourceRange = colour->Resource.ImageViewInfo.SubresourceRange;
++                    if (from != to)
++                        vkCmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
++                };
++                turn(encodeSourceLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++                Transition(cmdBuffer, g_vk.held, VK_IMAGE_LAYOUT_GENERAL);
++                g_vk.heldActive = g_vk.heldCopy->Dispatch(device, cmdBuffer, encodeSource, g_vk.held.view, { width, height });
++                turn(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, encodeSourceLayout);
++                Transition(cmdBuffer, g_vk.held, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++                g_vk.heldWhite = encode.WhitePoint;
++            }
++            if (!g_vk.heldActive)
++            {
++                g_vk.heldFailed = true;
++                LOG_WARN("DLSS-NR Vulkan: Hold frame could not keep the picture");
++            }
++        }
++        if (g_vk.heldActive)
++        {
++            encodeSource = g_vk.held.view;
++            encodeSourceLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++            encode.WhitePoint = calibrationPinned ? calibrationWhitePoint : g_vk.heldWhite;
++            encode.UseExposureWhitePoint = 0u;
++        }
++    }
++    else if (g_vk.held.Valid() || g_vk.heldFailed)
++    {
++        if (g_vk.held.Valid())
++            vkDeviceWaitIdle(device); // earlier frames may still read it; once, when the hold ends
++        DestroyImage(g_vk.held);
++        g_vk.heldActive = g_vk.heldFailed = false;
++        g_vk.reset = true;
++    }
++#endif
+     {
+         const std::string lutPath = cfg.DlssNrLutFile.value_or_default();
+ 
+@@ -2319,7 +2512,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+                         if (liveExposureView == VK_NULL_HANDLE)
+                             lutConstants.UseGameExposure = lutConstants.UseExposureWhitePoint = 0u;
+ 
+-                        graded = g_vk.lutPass->Dispatch(cmdBuffer, colour->Resource.ImageViewInfo.ImageView,
++                        graded = g_vk.lutPass->Dispatch(cmdBuffer, encodeSource,
+                                                         encodeSourceLayout, g_vk.lutScratch.view, lutConstants,
+                                                         liveExposureView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                     }
+@@ -2425,10 +2618,122 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+         g_vk.reset = true;
+     }
+ 
++    // Experimental input styles (Config.h DlssNrInputFlatten ..., DlssNr_InputStyles.h), as on D3D12: restyle the
++    // model's picture once it is final (after the shrink and the edge packing), each style that is on in turn, each on
++    // the one before's result, alternating between two images. The last result stands in for the model input and the
++    // resolve's proxy (ordinaryProxy below, and through the edge unpacking), so Composed hands back only what the model
++    // painted on top of it. Above 100% model resolution without Compress screen edges the
++    // resolve compares against the full native proxy, so the native picture is the one restyled, before it is enlarged.
++    bool inputRestyled = false;
++    const bool styleNative = workScale > 1.0f && !spatial;
++    const auto restyle = [&](OwnedImage*& picture) -> bool
++    {
++        const DlssNrInput::Styles styles = cfg.DlssNrInputStyles();
++        DlssNrInput::Pass passes[DlssNrInput::kMaxRuns];
++        const int passCount = DlssNrInput::Runs(styles, passes);
++
++        const char* skip = nullptr;
++        int ran = 0;
++
++        if (passCount > 0 && skip == nullptr)
++        {
++            OwnedImage* targets[2] = { &g_vk.styled, &g_vk.styledB };
++            const int targetCount = passCount > 1 ? 2 : 1;
++            bool waited = false;
++
++            for (int t = 0; t < targetCount; ++t)
++            {
++                OwnedImage& target = *targets[t];
++
++                if (target.Valid() && (target.width != picture->width || target.height != picture->height ||
++                                       target.format != picture->format))
++                {
++                    // Earlier frames may still read it (a switch of Compress screen edges changes the model picture's
++                    // size); one wait covers both images
++                    if (!waited)
++                        vkDeviceWaitIdle(device);
++
++                    waited = true;
++                    DestroyImage(target);
++                }
++
++                if (!target.Valid())
++                    CreateImage(target, picture->width, picture->height, picture->format, true);
++            }
++
++            OwnedImage* source = picture;
++
++            for (int k = 0; k < passCount; ++k)
++            {
++                OwnedImage& target = *targets[k % 2];
++
++                if (!target.Valid())
++                {
++                    skip = "its image could not be created";
++                    break;
++                }
++
++                DlssNrConstants paint = encode;
++                paint.Mode = StyleMode(passes[k].style);
++                paint.Width = source->width;
++                paint.Height = source->height;
++                paint.TransferStrength = passes[k].strength;
++                paint.SkinProtection = styles.facesOnly ? 1u : 0u; // the style passes read it as "faces only"
++
++                Transition(cmdBuffer, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++                Transition(cmdBuffer, target, VK_IMAGE_LAYOUT_GENERAL);
++
++                // A failed dispatch: the model gets the picture up to the last style that ran
++                if (!g_vk.pass->Dispatch(cmdBuffer, paint, source->width, source->height, source->view, VK_NULL_HANDLE,
++                                         VK_NULL_HANDLE, VK_NULL_HANDLE, target.view, VK_NULL_HANDLE,
++                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
++                {
++                    skip = "its dispatch failed";
++                    break;
++                }
++
++                source = &target;
++                ++ran;
++            }
++
++            if (ran > 0)
++            {
++                picture = source;
++            }
++        }
++
++        // Said when it changes, so a log shows each A/B toggle.
++        static std::string said = "-";
++        std::string state;
++
++        for (int k = 0; k < ran; ++k)
++            state += std::format("{}{} {:.2f}", k == 0 ? "" : ", ", StyleName(passes[k].style), passes[k].strength);
++
++        if (skip != nullptr)
++            state += std::format("{}skipped ({})", ran > 0 ? "; then " : "", skip);
++
++        if (state != said)
++        {
++            said = state;
++
++            if (ran > 0)
++                LOG_INFO("DLSS-NR Vulkan input style: {} ({}x{}{}{})", state, picture->width, picture->height,
++                         styles.facesOnly ? ", faces only" : "", spatial ? ", edge-compressed picture" : "");
++            else if (skip != nullptr)
++                LOG_INFO("DLSS-NR Vulkan input style: {}", state);
++            else
++                LOG_INFO("DLSS-NR Vulkan input style: off");
++        }
++        return ran > 0;
++    };
++
+     // The model's input: the full proxy, or a downsampled copy of it when the working scale is below
+     // the frame. Mirrors the D3D12 path -- the encode always writes a full proxy, and a separate
+     // downsample makes the small one the model actually reads.
+     OwnedImage* modelInput = &g_vk.proxy;
++    if (styleNative)
++        inputRestyled = restyle(modelInput);
++    OwnedImage* const nativeProxy = modelInput; // what the resolve compares with above 100%
+ 
+     if (reduced && (!spatial || replaceCorrection) && g_vk.proxySmall.Valid())
+     {
+@@ -2460,10 +2765,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+                 g_vk.superDown = std::make_unique<OS_Vk>("DLSS-NR VK supersample down", device,
+                                                          physicalDevice, false, wantScaler);
+ 
+-            Transition(cmdBuffer, g_vk.proxy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++            Transition(cmdBuffer, *nativeProxy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+             Transition(cmdBuffer, g_vk.proxySmall, VK_IMAGE_LAYOUT_GENERAL);
+ 
+-            VkImageInfo upin = ImageInfoOf(g_vk.proxy);
++            VkImageInfo upin = ImageInfoOf(*nativeProxy);
+             VkImageInfo upout = ImageInfoOf(g_vk.proxySmall);
+ 
+             if (g_vk.superUp && g_vk.superUp->IsInit() && g_vk.superUp->Dispatch(cmdBuffer, upin, upout))
+@@ -2486,7 +2791,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+             down.Width = workWidth;
+             down.Height = workHeight;
+ 
+-            Transition(cmdBuffer, g_vk.proxy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++            Transition(cmdBuffer, *nativeProxy, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+             Transition(cmdBuffer, g_vk.proxySmall, VK_IMAGE_LAYOUT_GENERAL);
+ 
+             bool downsampled = false;
+@@ -2500,7 +2805,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+                 }
+             }
+             if (!downsampled &&
+-                !g_vk.pass->Dispatch(cmdBuffer, down, workWidth, workHeight, g_vk.proxy.view, VK_NULL_HANDLE,
++                !g_vk.pass->Dispatch(cmdBuffer, down, workWidth, workHeight, nativeProxy->view, VK_NULL_HANDLE,
+                                      VK_NULL_HANDLE, VK_NULL_HANDLE, g_vk.proxySmall.view, VK_NULL_HANDLE,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
+             {
+@@ -2587,6 +2892,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     float mvX = 1.0f, mvY = 1.0f;
+     params->Get(NVSDK_NGX_Parameter_MV_Scale_X, &mvX);
+     params->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &mvY);
++#ifdef F5_LINUX
++    if (g_vk.heldActive)
++        mvX = mvY = 0.0f; // a held picture does not move
++#endif
+     const float gameMvX = mvX, gameMvY = mvY;
+ 
+     // Compress screen edges: pack the proxy, the depth and the motion into the smaller picture the model works on. The
+@@ -2687,115 +2996,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     // matched ones.
+     const bool ownGuides = spatial || superiorMatched;
+ 
+-    // Experimental input styles (Config.h DlssNrInputFlatten ..., DlssNr_InputStyles.h), as on D3D12: restyle the
+-    // model's picture once it is final (after the shrink and the edge packing), each style that is on in turn, each on
+-    // the one before's result, alternating between two images. The last result stands in for the model input and the
+-    // resolve's proxy (ordinaryProxy below, and through the edge unpacking), so Composed hands back only what the model
+-    // painted on top of it. Above 100% model resolution it runs with Compress screen edges (the resolve's proxy is
+-    // unpacked from the model input, so both sides agree); without it the resolve compares against the full native
+-    // proxy instead, so it is skipped there (D3D12 styles the native picture before the enlarge; not yet here).
+-    bool inputRestyled = false;
+-    {
+-        const DlssNrInput::Styles styles = cfg.DlssNrInputStyles();
+-        DlssNrInput::Pass passes[DlssNrInput::kMaxRuns];
+-        const int passCount = DlssNrInput::Runs(styles, passes);
+-
+-        const char* skip = passCount == 0                 ? nullptr
+-                           : workScale > 1.0f && !spatial ? "model resolution above 100% without Compress screen edges"
+-                                                          : nullptr;
+-        int ran = 0;
+-
+-        if (passCount > 0 && skip == nullptr)
+-        {
+-            OwnedImage* targets[2] = { &g_vk.styled, &g_vk.styledB };
+-            const int targetCount = passCount > 1 ? 2 : 1;
+-            bool waited = false;
+-
+-            for (int t = 0; t < targetCount; ++t)
+-            {
+-                OwnedImage& target = *targets[t];
+-
+-                if (target.Valid() && (target.width != modelInput->width || target.height != modelInput->height ||
+-                                       target.format != modelInput->format))
+-                {
+-                    // Earlier frames may still read it (a switch of Compress screen edges changes the model picture's
+-                    // size); one wait covers both images
+-                    if (!waited)
+-                        vkDeviceWaitIdle(device);
+-
+-                    waited = true;
+-                    DestroyImage(target);
+-                }
+-
+-                if (!target.Valid())
+-                    CreateImage(target, modelInput->width, modelInput->height, modelInput->format, true);
+-            }
+-
+-            OwnedImage* source = modelInput;
+-
+-            for (int k = 0; k < passCount; ++k)
+-            {
+-                OwnedImage& target = *targets[k % 2];
+-
+-                if (!target.Valid())
+-                {
+-                    skip = "its image could not be created";
+-                    break;
+-                }
+-
+-                DlssNrConstants paint = encode;
+-                paint.Mode = StyleMode(passes[k].style);
+-                paint.Width = source->width;
+-                paint.Height = source->height;
+-                paint.TransferStrength = passes[k].strength;
+-                paint.SkinProtection = styles.facesOnly ? 1u : 0u; // the style passes read it as "faces only"
+-
+-                Transition(cmdBuffer, *source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+-                Transition(cmdBuffer, target, VK_IMAGE_LAYOUT_GENERAL);
+-
+-                // A failed dispatch: the model gets the picture up to the last style that ran
+-                if (!g_vk.pass->Dispatch(cmdBuffer, paint, source->width, source->height, source->view, VK_NULL_HANDLE,
+-                                         VK_NULL_HANDLE, VK_NULL_HANDLE, target.view, VK_NULL_HANDLE,
+-                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
+-                {
+-                    skip = "its dispatch failed";
+-                    break;
+-                }
+-
+-                source = &target;
+-                ++ran;
+-            }
+-
+-            if (ran > 0)
+-            {
+-                modelInput = source;
+-                inputRestyled = true;
+-            }
+-        }
+-
+-        // Said when it changes, so a log shows each A/B toggle.
+-        static std::string said = "-";
+-        std::string state;
+-
+-        for (int k = 0; k < ran; ++k)
+-            state += std::format("{}{} {:.2f}", k == 0 ? "" : ", ", StyleName(passes[k].style), passes[k].strength);
+-
+-        if (skip != nullptr)
+-            state += std::format("{}skipped ({})", ran > 0 ? "; then " : "", skip);
+-
+-        if (state != said)
+-        {
+-            said = state;
+-
+-            if (ran > 0)
+-                LOG_INFO("DLSS-NR Vulkan input style: {} ({}x{}{}{})", state, modelInput->width, modelInput->height,
+-                         styles.facesOnly ? ", faces only" : "", spatial ? ", edge-compressed picture" : "");
+-            else if (skip != nullptr)
+-                LOG_INFO("DLSS-NR Vulkan input style: {}", state);
+-            else
+-                LOG_INFO("DLSS-NR Vulkan input style: off");
+-        }
+-    }
++    // Below 100% model resolution, or packed: the model's own picture, once it is final
++    if (!styleNative)
++        inputRestyled = restyle(modelInput);
+ 
+     OwnedImage* answer = &g_vk.output;
+     OwnedImage* input = modelInput;
+@@ -2862,6 +3065,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+     if (!reusePlan.reused && runPasses < passes)
+         g_vk.laterPassesNeedReset = true;
+ 
++#ifdef F5_LINUX
++    bool regionSaid = false;
++#endif
+     for (unsigned int pass = 0; pass < runPasses; ++pass)
+     {
+         const bool passReset = g_vk.reset || (pass > 0 && g_vk.laterPassesNeedReset);
+@@ -2882,6 +3088,67 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                                      vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEveryPlain.value_or_default(), 1u, 2u),
                                      (long long) (g_vk.frames & 0x3FFFFFFFFFFFFFFFull), nullptr, false,
                                      DlssNrVitReuse::kCopyPlain | DlssNrVitReuse::kCopyFp8);
 +#ifdef F5_LINUX
++        float regionTone = tuning.tone, regionStructure = tuning.structure;
 +        {
++            F5Host::restBottom = !vitEveryFrame && cfg.DlssNrVitEvery.value_or_default() > 1;
 +            auto& k = F5Host::skin;
 +            k = {};
 +            k.on = modelSkin;
@@ -372,6 +865,46 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
 +            k.last = pass + 1 == runPasses;
 +            k.memory = DlssNrSkinMask::StabilityMemory(cfg.DlssNrSkinMaskStability.value_or_default());
 +            k.texture = modelSkin ? std::clamp(cfg.DlssNrSkinTexture.value_or_default(), 0.0f, 3.0f) : 0.0f;
++            k.calm = modelSkin ? std::clamp(cfg.DlssNrSkinShade.value_or_default(), 0.0f, 1.0f) : 0.0f;
++            if (modelSkin && cfg.DlssNrSkinScatter.value_or_default())
++            {
++                k.soft = DlssNrSkinScatter::ClampStrength(cfg.DlssNrSkinScatterStrength.value_or_default());
++                k.softRadius = DlssNrSkinScatter::ClampRadius(cfg.DlssNrSkinScatterRadius.value_or_default());
++                k.softDetail = DlssNrSkinScatter::ClampDetail(cfg.DlssNrSkinScatterDetail.value_or_default());
++                k.softRed = DlssNrSkinScatter::ClampRed(cfg.DlssNrSkinScatterRed.value_or_default());
++            }
++            DlssNrSkinScatter::gStatusWhy = (uint32_t) (k.soft > 0.0f ? DlssNrSkinScatter::Why::On : cfg.DlssNrSkinScatter.value_or_default() && !modelSkin ? DlssNrSkinScatter::Why::NoModelMask : DlssNrSkinScatter::Why::Off);
++            DlssNrSkinScatter::gStatusSeen = true;
++            // Tone and structure per region: the network's own control input, as on D3D12 (DlssNr_RegionLook.h)
++            const uint32_t regionPass = cfg.DlssNrRegionLookPass.value_or_default();
++            const bool regionOn = DlssNrRegionLook::ClampMode(cfg.DlssNrRegionLookMode.value_or_default()) == DlssNrRegionLook::kModeOn;
++            if (regionOn && modelSkin && DlssNrRegionLook::PassFollows(pass, regionPass, passes))
++            {
++                const auto r = DlssNrRegionLook::MakeRatios(tuning.tone, tuning.structure, cfg.DlssNrRegionToneSkin.value_or_default(), cfg.DlssNrRegionStructureSkin.value_or_default(),
++                                                            cfg.DlssNrRegionToneRest.value_or_default(), cfg.DlssNrRegionStructureRest.value_or_default(), cfg.DlssNrRegionLookMaxGap.value_or_default());
++                k.region = true;
++                k.toneSkin = r.toneSkinValue;
++                k.structureSkin = r.structureSkinValue;
++                regionTone = r.toneRestValue;
++                regionStructure = r.structureRestValue;
++                if (!regionSaid)
++                {
++                    regionSaid = true;
++                    const float values[4] = { r.toneSkinValue, r.toneRestValue, r.structureSkinValue, r.structureRestValue };
++                    for (int v = 0; v < 4; ++v)
++                        DlssNrRegionLook::gStatusValues[v] = values[v];
++                    DlssNrRegionLook::gStatusLimited = r.limited;
++                }
++            }
++            if (pass == 0)
++            {
++                using RegionWhy = DlssNrRegionLook::Why;
++                DlssNrRegionLook::gStatusWhy = (uint32_t) (!regionOn ? RegionWhy::Off : F5Amd::On() ? RegionWhy::Port : modelSkin ? RegionWhy::None : RegionWhy::TapOff);
++                DlssNrRegionLook::gStatusChosenPass = DlssNrRegionLook::ResolvedPass(regionPass, passes);
++                DlssNrRegionLook::gStatusPasses = passes;
++                DlssNrRegionLook::gStatusPassState = (uint32_t) DlssNrRegionLook::PassState::Ready;
++                DlssNrSkinMask::gStatusLookMask = (uint32_t) DlssNrSkinMask::LookMask::Used;
++            }
 +            if (modelSkin && cfg.DlssNrSkinProtection.value_or_default())
 +            {
 +                k.detail = SkinStrength(cfg.DlssNrSkinDetail.value_or_default());
@@ -384,7 +917,46 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
          evaluated = g_vk.evaluate(
              (void*) cmdBuffer, passFeature, g_vk.capabilityParams, &input->ngx, modelDepth,
              superiorMatched ? &SuperiorVk::motion.ngx : (spatial ? modelMotion : reusePlan.motion), &answer->ngx,
-@@ -2965,7 +3073,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2889,7 +3156,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+             ownGuides ? modelWidth : guides.motion.width, ownGuides ? modelHeight : guides.motion.height,
+             ownGuides ? 0u : guides.depth.x, ownGuides ? 0u : guides.depth.y, ownGuides ? 0u : reusePlan.motionBaseX,
+             ownGuides ? 0u : reusePlan.motionBaseY, depthInverted ? 1 : 0, passReset ? 1 : 0, tuning.intensity,
+-            (int) Profiles::PassStyle(cfg, pass), tuning.structure, tuning.tone, tuning.skin, tuning.autoMask ? 1 : 0,
++            (int) Profiles::PassStyle(cfg, pass), regionStructure, regionTone, tuning.skin, tuning.autoMask ? 1 : 0,
+             mvX, mvY);
+         if (DlssNrNative::EndEvaluate(nullptr))
+             LOG_WARN("DLSS-NR Vulkan: Reuse bottleneck is {}", DlssNrNative::VitStatus());
+@@ -2897,7 +3164,28 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+             break;
+         if (pass + 1 < runPasses)
+         {
+-            input = answer;
++            OwnedImage* next = answer;
++#ifdef F5_LINUX
++            // Pass feedback, as D3D12: at 1 the network's answer, which is within the range already, goes on as it is
++            if (const float feedback = std::clamp(cfg.DlssNrPassFeedback.value_or_default(), 0.0f, 1.0f); feedback < 1.0f)
++            {
++                OwnedImage& damped = g_vk.damped[pass & 1];
++                if (damped.Valid() || CreateImage(damped, answer->width, answer->height, answer->format, true))
++                {
++                    DlssNrConstants blend {};
++                    blend.Mode = DlssNrMode_ClampProxy;
++                    blend.Width = answer->width;
++                    blend.Height = answer->height;
++                    blend.PassFeedback = feedback;
++                    Transition(cmdBuffer, *answer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++                    Transition(cmdBuffer, *input, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++                    Transition(cmdBuffer, damped, VK_IMAGE_LAYOUT_GENERAL);
++                    if (g_vk.pass->Dispatch(cmdBuffer, blend, blend.Width, blend.Height, answer->view, input->view, VK_NULL_HANDLE, VK_NULL_HANDLE, damped.view, VK_NULL_HANDLE))
++                        next = &damped;
++                }
++            }
++#endif
++            input = next;
+             answer = answer == &g_vk.output ? &g_vk.scratch : &g_vk.output;
+         }
+     }
+@@ -2965,7 +3253,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      {
          Transition(cmdBuffer, *modelInput, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
          Transition(cmdBuffer, *answer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -395,7 +967,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
          Transition(cmdBuffer, EdgeCompressionVk::answer, VK_IMAGE_LAYOUT_GENERAL);
  
          if (replaceCorrection)
-@@ -2981,14 +3091,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2981,14 +3271,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                  // As on D3D12: no edge-loss correction against the unstyled picture while an input style is on
                  DlssNr::Spatial::MakeConstants(EdgeCompressionVk::Layout(),
                                                 replaceCorrection && !inputRestyled ? 103 : 102, guides, 1.0f, 1.0f),
@@ -412,7 +984,33 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
          ordinaryAnswer = &EdgeCompressionVk::answer;
      }
  
-@@ -3308,6 +3418,20 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
+@@ -2998,6 +3288,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+     DlssNrConstants resolve = encode;
+     resolve.Mode = DlssNrMode_Resolve;
++#ifdef F5_LINUX
++    // Compare and the debug views, as D3D12
++    resolve.CompareMode = cfg.DlssNrCompare.value_or_default();
++    resolve.CompareSplit = cfg.DlssNrCompareSplit.value_or_default();
++    resolve.CompareZoom = std::max(1.0f, cfg.DlssNrCompareZoom.value_or_default());
++    resolve.CompareSwap = cfg.DlssNrCompareSwap.value_or_default() ? 1u : 0u;
++    if (resolve.DebugView == 0) // the skin mask's picture has it
++        resolve.DebugView = cfg.DlssNrDebugView.value_or_default();
++    resolve.DebugScale = linearHdr ? resolve.WhitePoint : cfg.DlssNrWhitePointScale.value_or_default();
++#endif
+ 
+     // The depth fade. Off, or a depth that cannot be read, leaves the block zero and the resolve as it was.
+     const DlssNrDepthFade::Settings depthFade = DlssNrDepthFade::SettingsFrom(cfg);
+@@ -3161,7 +3461,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+         if (g_vk.superDown->Dispatch(cmdBuffer, dsin, dsout))
+         {
+-            resolveProxy = &g_vk.proxy;
++            resolveProxy = nativeProxy;
+             resolveAnswer = &g_vk.outputNative;
+             superDownOk = true;
+         }
+@@ -3308,6 +3608,20 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
      EvaluateAtSeamVk(cmd, params, instance, pd, device, false, rayReconstruction, applied);
  }
  
@@ -433,6 +1031,32 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e7db17d6401db6083f848cc18c93de3
  // Everything NR itself made on a live device: the model's features, its images, passes and rings. Not NGX on the device,
  // the parameter block, the forwarder or the device handle, and nothing the present path owns (Optical F5Low's frame
  // source, the Vulkan-on-D3D12 bridge): those are not in g_vk. The device must be idle. Shared by the full shutdown and by
+@@ -3353,6 +3667,13 @@ void ReleaseNrObjects()
+     g_vk.lutScratchFailed = false;
+     DestroyImage(g_vk.styled);
+     DestroyImage(g_vk.styledB);
++#ifdef F5_LINUX
++    DestroyImage(g_vk.held);
++    DestroyImage(g_vk.damped[0]);
++    DestroyImage(g_vk.damped[1]);
++    g_vk.heldCopy.reset();
++    g_vk.heldActive = g_vk.heldFailed = false;
++#endif
+     g_vk.autoExposureAdapter.Invalidate();
+     DestroyMeterReadback();
+ 
+@@ -3383,6 +3704,11 @@ void ShutdownVk(bool deviceAlive)
+         // OwnedImage/meter handles matters: the resize path gates on `.Valid()`, so a stale non-null
+         // handle from the dead device would be reused on the NEW device and crash.
+         g_vk.pass.release();
++#ifdef F5_LINUX
++        g_vk.heldCopy.release();
++        g_vk.held = g_vk.damped[0] = g_vk.damped[1] = OwnedImage {};
++        g_vk.heldActive = g_vk.heldFailed = false;
++#endif
+         g_vk.lutPass.release(); // same reason: its destructor would vkDestroy on the dead device
+         g_vk.postLutPass.release();
+         g_vk.superUp.release();
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.h b/OptiScaler/dlssnr/DlssNrFeature_Vk.h
 index dffd4d0bb022d87cf3a2f0033b71a1aeba7813df..5687d413b414b71bb5cacf20a769b6d8d973643f 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.h
@@ -504,7 +1128,7 @@ index 4300aa64f55eb878f648db71ef15f524becafe68..9f1ddca6324db54f9d21a732400209bd
  
  void LoadAnchors(const std::string& serialized)
 diff --git a/OptiScaler/dlssnr/DlssNr_Menu.cpp b/OptiScaler/dlssnr/DlssNr_Menu.cpp
-index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a22f82b57 100644
+index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44f4f04830 100644
 --- a/OptiScaler/dlssnr/DlssNr_Menu.cpp
 +++ b/OptiScaler/dlssnr/DlssNr_Menu.cpp
 @@ -81,6 +81,10 @@
@@ -562,13 +1186,42 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a
          else if (enabled)
              ImGui::TextUnformatted("Waiting for the upscaler to run.");
      }
-@@ -4541,7 +4556,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -2412,6 +2427,15 @@ static void RenderRunningStatus(Config* config, const NrCommon& nr)
+         // of them is running.
+         const auto ms = SteadyGpuMs(vulkan ? DlssNr::LastGpuTimeVk() : DlssNr::LastGpuTime(), vulkan);
+ 
++#ifdef F5_LINUX
++        // On an AMD card the network is built beside the game, or could not be: the picture is untouched until it runs
++        if (const std::string amd = F5Amd::On() ? F5Amd::Status() : std::string(); !amd.empty())
++        {
++            ImGui::TextWrapped("%s", amd.c_str());
++            return;
++        }
++#endif
++
+         // With "Apply the model" off the pass STILL RUNS (so Hold-frame A/B can toggle its edit on
+         // a frozen frame) -- it only outputs the clean frame.
+         // Enable Neural Rendering off stops the work.
+@@ -3389,8 +3413,12 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
+         // 100% model resolution without Compress screen edges (the menu does not know the API, so the tip says "on
+         // Vulkan")
+         const bool inputStyleOff = config->DlssNrDeferredDlss.value_or_default();
++#ifdef F5_LINUX
++        const bool inputStyleOffOnVulkan = false; // the native picture is styled there, as on D3D12
++#else
+         const bool inputStyleOffOnVulkan = config->DlssNrWorkingScale.value_or_default() > 1.0f + 0.005f &&
+                                            !config->DlssNrSpatialCompression.value_or_default();
++#endif
+ 
+         // The base the second row is built on is derived from the settings when one of those looks is in effect, else
+         // it is this session's last pick (Standard at start) and changes nothing until a look is clicked
+@@ -4541,7 +4569,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
          // placement -- progressive disclosure, same as every other mode-gated control in this file.
          if (finishedPicture)
          {
 +#ifdef F5_LINUX
 +            beforeSr = false; // its changes go through a second DLSS on D3D12
-+            ImGui::TextDisabled("Run the model before Super Resolution: needs D3D12, not available here.");
++            ImGui::TextDisabled("Run the model before Super Resolution: not available here, PengVIn runs DLSS itself.");
 +            if (false)
 +#else
              if (Ui::Checkbox("Run the model before Super Resolution", &beforeSr))
@@ -576,7 +1229,61 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a
              {
                  config->DlssNrRunBeforeSr = beforeSr;
                  config->DlssNrDeferredDlss = false;
-@@ -6422,6 +6443,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -4556,7 +4590,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+         }
+ 
+         bool deferredDlss = config->DlssNrDeferredDlss.value_or_default();
++#ifdef F5_LINUX
++        if (!finishedPicture) // needs a DLSS of F5's own beside PengVIn's
++            ImGui::TextDisabled("Generate before SR, apply after SR (DLSS): not available here, PengVIn runs DLSS itself.");
++        else if (false)
++#else
+         if (!finishedPicture)
++#endif
+         {
+             if (Ui::Checkbox("Generate before SR, apply after SR (DLSS)", &deferredDlss))
+                 config->DlssNrDeferredDlss = deferredDlss;
+@@ -4590,6 +4630,21 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+     // detail between frames and Compress screen edges.
+     if (auto card = ScopedCollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen); card.IsHeaderOpen())
+     {
++#ifdef F5_LINUX
++        // The network runs as this port's own kernels: one set, FP8, whose slowest blocks can serve two frames
++        const bool amdNetwork = F5Amd::On();
++        bool bottomRests = config->DlssNrVitEvery.value_or_default() > 1 && !amdNetwork;
++        ImGui::BeginDisabled(amdNetwork);
++        if (Ui::Checkbox("Reuse bottleneck", &bottomRests))
++            config->DlssNrVitEvery = bottomRests ? 2u : 1u;
++        ImGui::EndDisabled();
++        HelpMarker("Reuses the model's slowest-changing stage every other frame. Saves about a tenth of NR's "
++                   "GPU time; fast motion can look slightly softer. On by default.");
++        if (amdNetwork)
++            ImGui::TextDisabled("Reuse bottleneck: RTX cards only.");
++        else if (detailReuseRunning)
++            ImGui::TextDisabled("Bottleneck reuse: off while Reuse detail between frames runs");
++#else
+         int precisionChoice = config->DlssNrPrecision.value_or_default() == 4 ? 1 : 0;
+         const char* precisions[] = { "NVIDIA (FP8)", "Experimental (FP8+NVFP4 hybrid)" };
+         if (Ui::Combo("Model precision", &precisionChoice, precisions, IM_ARRAYSIZE(precisions)))
+@@ -4696,6 +4751,7 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+         }
+         else if (DlssNrNative::VitPlainKernels() ? vitReusePlain : vitReuse)
+             ImGui::TextUnformatted(("Bottleneck reuse: " + DlssNrNative::VitStatus()).c_str());
++#endif
+ 
+         ImGui::Spacing();
+         detailReuse = RenderDetailReuseToggle(config);
+@@ -5752,8 +5808,7 @@ static void RenderInputPage(Config* config, float menuResScale, const NrCommon&
+                    "curve only what NR paints differently shows; with a replace curve you see NR's painting as it is "
+                    "(Restore Sharpness is off while a style is on, or it would put the game's texture back).\nEach "
+                    "style is one more pass before the model runs (above 100% Model resolution without Compress screen "
+-                   "edges it runs on the full-size picture, which costs more at high output resolutions). On Vulkan, "
+-                   "no effect above 100% Model resolution unless Compress screen edges is on.");
++                   "edges it runs on the full-size picture, which costs more at high output resolutions).");
+ 
+         // A strength slider for a style that is on, with its Reset (1.0) beside it
+         const auto strength = [&](const char* label, const char* resetId, float& value, uint32_t style)
+@@ -6422,6 +6477,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
      if (runningPasses < 2)
          ImGui::TextDisabled("One pass: the settings for Pass 2 and up show when Model passes is 2 or more.");
  
@@ -599,10 +1306,25 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a
      if (NrCard card("Pass 1", menuResScale); card.IsOpen())
      {
          int style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
-@@ -6514,6 +6551,59 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6513,7 +6584,81 @@ static void RenderPassesPage(Config* config, float menuResScale)
+     // The skin mask the controls below read: where it comes from, how steady it is, and a preview. It is used by the
      // strength sliders, the input styles' Faces only and the per-region look, so it is not behind any of their
      // switches.
++#ifdef F5_LINUX
++    const bool vulkanApi = false; // here the network's own mask runs on Vulkan (linux/model/frame.comp), for RTX cards
++    const bool tapOn = !F5Amd::On() && config->DlssNrModelSkinMask.value_or_default() &&
++                       config->DlssNrSkinMaskSource.value_or_default() != DlssNrSkinMask::kColour;
++    const auto SkinReaderAdvice = [](Config*, const char* what, const char*)
++    {
++        if (F5Amd::On())
++            ImGui::TextDisabled("%sneeds the network's skin mask, which the AMD network does not give.", what);
++        else
++            TextWrappedColoured(WarnAmber(), "%sneeds \"Read skin from the model\" in the Skin mask card.", what);
++    };
++#else
      const bool vulkanApi = State::Instance().api == API::Vulkan; // the Vulkan paths never run the model's mask
++    const bool tapOn = ModelTap::Enabled();
++#endif
 +#ifdef F5_LINUX
 +    // linux/model/frame.comp reads the mask from the network itself: no reader to start, so nothing here needs a restart
 +    if (NrCard card("Skin mask", menuResScale, true); card.IsOpen())
@@ -641,6 +1363,13 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a
 +            config->DlssNrSkinTexture.reset();
 +        HelpMarker("Pores, wrinkles and fine relief on skin only: more of what the model draws, and the game's own where the "
 +                   "model smoothed it away. 0 = off, 1 = default. High values look dirty on small faces.");
++        if (float shade = config->DlssNrSkinShade.value_or_default(); Ui::SliderFloat("Clean skin shadows", &shade, 0.0f, 1.0f, "%.2f"))
++            config->DlssNrSkinShade = std::clamp(shade, 0.0f, 1.0f);
++        ImGui::SameLine();
++        if (Ui::SmallButton("Reset##skinshade"))
++            config->DlssNrSkinShade.reset();
++        HelpMarker("Takes away the grain the model draws on skin that lies in shadow, and keeps Skin texture out of it. The "
++                   "game's own detail and lit skin stay as they are. 0 = off. Default: 1.00.");
 +        float stability = DlssNrSkinMask::ClampStability(config->DlssNrSkinMaskStability.value_or_default());
 +        if (Ui::SliderFloat("Mask stability", &stability, 0.0f, 1.0f, "%.2f"))
 +            config->DlssNrSkinMaskStability = DlssNrSkinMask::ClampStability(stability);
@@ -659,7 +1388,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a
      if (NrCard card("Skin mask", menuResScale, false); card.IsOpen())
      {
          // The reader's setting is latched when it is first read (ModelTap::Enabled), so latch it here, before the
-@@ -6596,6 +6686,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6596,11 +6741,11 @@ static void RenderPassesPage(Config* config, float menuResScale)
          if (preview)
              ImGui::TextDisabled("Preview shows: %s", inUse ? "the model's mask" : "the colour-based mask");
      }
@@ -667,6 +1396,54 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..78ff0eea0c2c77374419ed1dca42970a
  
      // Tone and structure per region through the model's own control texture (S7.1 test, DlssNr_RegionLook.h)
      if (NrCard card("Tone and structure per region", menuResScale, false); card.IsOpen())
+     {
+-        const bool tapOn = ModelTap::Enabled();
+         const unsigned int regionPasses = config->DlssNrUseProxy.value_or_default()
+                                               ? 1u
+                                               : std::clamp(config->DlssNrPasses.value_or_default(), 1u, passLimit);
+@@ -6636,7 +6781,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+         ImGui::EndDisabled();
+         HelpMarker("Skin and the rest get their own Local tone and Local structure, inside the model.\n"
+                    "The sliders below multiply your Local values per region (0 to 3, product capped at 3).\n"
+-                   "Direct3D 12. With several passes, Apply on below says which pass follows the regions.\n"
++                   "With several passes, Apply on below says which pass follows the regions.\n"
+                    "The model runs in its second mode: the Skin structure control no longer applies on the pass(es) "
+                    "that follow, and the picture differs slightly even at equal values.\n"
+                    "Skin edges follow the previous frame, so they lag on fast movement. Without a model mask, "
+@@ -6854,7 +6999,6 @@ static void RenderPassesPage(Config* config, float menuResScale)
+             // only
+             {
+                 ImGui::Separator();
+-                const bool tapOn = ModelTap::Enabled();
+                 const bool scatterUnavailable = vulkanApi || !tapOn;
+                 ImGui::BeginDisabled(scatterUnavailable);
+                 bool scatter = config->DlssNrSkinScatter.value_or_default();
+@@ -6867,7 +7011,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+                            "and before the post-NR grade.\n"
+                            "Needs the model's skin mask (Skin mask card above); with the colour test as the mask "
+                            "it stays off, because that test also marks warm scenery.\n"
+-                           "Direct3D 12 only. With it on, keep Skin detail at 1 (both reduce skin detail).");
++                           "With it on, keep Skin detail at 1 (both reduce skin detail).");
+                 if (vulkanApi)
+                     ImGui::TextColored(WarnAmber(), "Skin softening: Direct3D 12 only, not available on this API");
+                 else if (!tapOn)
+diff --git a/OptiScaler/dlssnr/DlssNr_Profiles.h b/OptiScaler/dlssnr/DlssNr_Profiles.h
+index 88f93c675d983a15eaf65864c219e8b55e4f0cb2..0b003f1b8bcacf0008a0a2ed8068f84ff1781465 100644
+--- a/OptiScaler/dlssnr/DlssNr_Profiles.h
++++ b/OptiScaler/dlssnr/DlssNr_Profiles.h
+@@ -34,6 +34,12 @@ inline constexpr std::string_view kKeptKeys[] = {
+     // placement and model
+     "RunBeforeSR",
+     "DeferredDLSS",
++#ifdef F5_LINUX
++    "Stability",
++    "Memory",
++    "SkinTexture",
++    "SkinShade",
++#endif
+     "FinishedPicture",
+     "MotionSource",
+     "Precision",
 diff --git a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl b/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
 index d6867c1f2b65173a8710340d199e2152df11cb99..847f5f87b6949b3fbe6ec70ecf257a823733a06e 100644
 --- a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
@@ -689,6 +1466,42 @@ index d6867c1f2b65173a8710340d199e2152df11cb99..847f5f87b6949b3fbe6ec70ecf257a82
                      CreateImage(answer, l.ordinaryW, l.ordinaryH, working, true) &&
                      (!supersample || (CreateImage(proxyNative, l.nativeW, l.nativeH, working, true) &&
                                        CreateImage(answerNative, l.nativeW, l.nativeH, working, true)));
+diff --git a/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl b/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl
+index 4561731cc2e172e2eb6d7c7805c74f3133f762cb..558e4d997e95449b2000346e349319a868676c0a 100644
+--- a/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl
++++ b/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl
+@@ -71,7 +71,12 @@ unsigned waited = 0, failures = 0;
+ unsigned wantedPreset = 0, actualPreset = 0;
+ uint32_t builtW = 0, builtH = 0;
+ bool builtInverted = false;
+-std::atomic<bool> srUnavailable { false }; // no usable NGX DLSS SR here: not tried again until Superior is selected again
++#ifdef F5_LINUX
++constexpr bool kNoSr = true; // PengVIn owns NVIDIA's DLSS
++#else
++constexpr bool kNoSr = false;
++#endif
++std::atomic<bool> srUnavailable { kNoSr }; // no usable NGX DLSS SR here: not tried again until Superior is selected again
+ std::string privateBrokenSaid; // what the status line says for privateBroken, when it is not the passes (menu thread: statusLock)
+ bool privateBroken = false; // the private DLSS's own passes would not build: No DLSS, until Superior is selected again
+ bool resetNext = true;      // this generation's history starts over (the DLSS Reset flag, the ghost history)
+@@ -282,7 +287,7 @@ void Rebuild(VkDevice device, bool ngxGone)
+ // Superior Scaling selected again: no DLSS SR here, or a creation that failed, is tried afresh.
+ void Reselected(VkDevice device)
+ {
+-    srUnavailable = false;
++    srUnavailable = kNoSr;
+     privateBroken = false;
+     privateBrokenSaid.clear();
+     if (phase == Phase::Failed)
+@@ -318,7 +323,7 @@ void Release(bool deviceAlive)
+     }
+ 
+     choice = {};
+-    srUnavailable = false;
++    srUnavailable = kNoSr;
+     privateBroken = false;
+     ghostFormatsChecked = false;
+     ownerDevice = VK_NULL_HANDLE;
 diff --git a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
 index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997251a5a0b 100644
 --- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
@@ -711,7 +1524,7 @@ index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997
 +#undef override
 +#endif
 diff --git a/OptiScaler/menu/menu_common.cpp b/OptiScaler/menu/menu_common.cpp
-index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd338295cf33 100644
+index 8023616eb4c4bf7f6afabfb13943a3be1b834750..5be8417fe5fb68f52424f69e3675ff719042a230 100644
 --- a/OptiScaler/menu/menu_common.cpp
 +++ b/OptiScaler/menu/menu_common.cpp
 @@ -91,6 +91,9 @@
@@ -751,7 +1564,22 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd33
      else if (currentFeature == nullptr || !currentFeature->IsInited())
      {
          if (upscalerFiles)
-@@ -3820,11 +3831,17 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
+@@ -3697,12 +3708,14 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
+             ImGui::EndDisabled();
+         }
+ 
++#ifndef F5_LINUX // PengVIn has its own
+         if (primaryGpu.dlssCapable && !state.NVNGX_DLSS_Path.has_value())
+         {
+             ImGui::Spacing();
+             ImGui::TextColored(MenuStyle::Warn(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f))),
+                                "nvngx_dlss.dll not found, DLSS disabled!");
+         }
++#endif
+     }
+ 
+     if (currentFeature != nullptr && !currentFeature->IsFrozen())
+@@ -3820,11 +3833,17 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
          {
              ImGui::SeparatorText("FFX Settings");
  
@@ -762,17 +1590,57 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd33
                  _ffxUpscalerIndex = config->FfxUpscalerIndex.value_or_default();
 +            if (_ffxUpscalerIndex < 0 || _ffxUpscalerIndex >= ffxVersions)
 +                _ffxUpscalerIndex = 0;
-+
-+            if (ffxVersions == 0)
-+                ImGui::TextWrapped("The game's own upscaler is running. Its settings are not available here.");
  
 -            if (currentBackend == Upscaler::FFX ||
 -                currentBackend == Upscaler::FFX_on12 && state.ffxUpscalerVersionNames.size() > 0)
++            if (ffxVersions == 0)
++                ImGui::TextWrapped("The game's own upscaler is running. Its settings are not available here.");
++
 +            if (ffxVersions > 0)
              {
                  ImGui::PushItemWidth(135.0f * menuResScale);
  
-@@ -8641,6 +8658,9 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -7842,6 +7861,10 @@ void MenuCommon::RenderHdrOutputSettings(RenderMenuContext& ctx)
+     auto config = ctx.config;
+ 
+     ImGui::SeparatorText("HDR output");
++#ifdef F5_LINUX
++    ImGui::TextDisabled("Windows only: PengVIn and the desktop choose the display's HDR here.");
++    return;
++#endif
+ 
+     bool enabled = config->HdrOutputEnabled.value_or_default();
+ 
+@@ -8133,7 +8156,12 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+             ImGui::Spacing();
+ 
+             // Only means something while Neural Rendering runs after the upscaler, on D3D12
++#ifdef F5_LINUX
++            ImGui::TextDisabled("Sharpening runs after Neural Rendering here, wherever that is.");
++            if (false)
++#else
+             if (config->DlssNrEnabled.value_or_default())
++#endif
+             {
+                 const bool afterNrApi = State::Instance().api == API::DX12;
+ 
+@@ -8446,6 +8474,15 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+         auto maxSliderLimit = config->ExtendedLimits.value_or_default() ? 6.0f : 3.0f;
+ 
+         ImGui::SeparatorText("Upscale Ratio Override");
++#ifdef F5_LINUX
++        // From here to the end of the function: how an upscaler of OptiScaler's own is made. Here it is PengVIn's.
++        ImGui::TextWrapped("PengVIn makes the upscaler: the settings from here on show its state and have no effect.");
++        struct Shown
++        {
++            Shown() { ImGui::BeginDisabled(); }
++            ~Shown() { ImGui::EndDisabled(); }
++        } shown;
++#endif
+ 
+         if (bool upOverride = config->UpscaleRatioOverrideEnabled.value_or_default();
+             Ui::Checkbox("Override all", &upOverride))
+@@ -8641,6 +8678,9 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              // AutoExposure is always enabled for XeSS with native Dx11
              bool autoExposureDisabled = state.api == API::DX11 && currentBackend == Upscaler::XeSS;
@@ -782,7 +1650,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd33
              ImGui::BeginDisabled(autoExposureDisabled);
  
              if (bool autoExposure = currentFeature->AutoExposure(); Ui::Checkbox("Auto Exposure", &autoExposure))
-@@ -8651,7 +8671,11 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8651,7 +8691,11 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
              ShowResetButton(&config->AutoExposure, "R");
              ShowHelpMarker("Some Unreal Engine games need this\n\n"
                             "Try using if colours flickering or\n"
@@ -795,7 +1663,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd33
  
              ImGui::EndDisabled();
  
-@@ -9637,7 +9661,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9637,7 +9681,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
              const auto folder = ThemesFolder();
              std::error_code error;
              std::filesystem::create_directories(folder, error);
@@ -804,6 +1672,30 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..6bf211306559ea35fd2c943fc54cdd33
          }
  
          if (const std::string& problem = CompactView::ThemeProblem(); !problem.empty())
+@@ -10305,6 +10349,23 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
+         render(ctx);
+         ScopedCollapsingHeader::OpenNextHeader = false;
+     };
++#ifdef F5_LINUX
++    // What PengVIn does itself and F5 has no hand in: shown as it is, not to be changed here
++    const auto hosts = [&](std::initializer_list<void (*)(RenderMenuContext&)> sections)
++    {
++        ImGui::TextWrapped("PengVIn runs this itself: use PengVIn's own menu. The settings below have no effect here.");
++        ImGui::BeginDisabled();
++        for (auto* render : sections)
++            section(render, true);
++        ImGui::EndDisabled();
++    };
++    if (page == Page::FrameGeneration)
++        return hosts({ RenderFrameGenerationSelection, RenderFrameGenerationRuntimeSettings, RenderFsrCommonSettings, RenderFrameGenerationFooter });
++    if (page == Page::Framerate)
++        return hosts({ RenderFramerateLowLatency, RenderFramerateSettings, RenderFakenvapiSettings });
++    if (page == Page::Upscaler)
++        return hosts({ RenderActiveUpscalerSettings, RenderUpscalerInputsSettings });
++#endif
+ 
+     switch (page)
+     {
 diff --git a/OptiScaler/menu/overlay_telemetry.cpp b/OptiScaler/menu/overlay_telemetry.cpp
 index bfc8fcc298eef4ae1ed926f086cd350fbfb54833..666a0a645e248673a45e519e73a5f3b5621c0ee8 100644
 --- a/OptiScaler/menu/overlay_telemetry.cpp
@@ -1041,6 +1933,19 @@ index 10eb332d636a8088dadaeff9175d28fd0a864c30..17da97f51c15a8ce834dcd617766e131
      }
  
      // The scale detail is measured on: the frozen base at the slider's 0 EV (Automatic's middle-grey metering, or the
+diff --git a/OptiScaler/shaders/dlssnr/DlssNr_Vk.h b/OptiScaler/shaders/dlssnr/DlssNr_Vk.h
+index 2ce58e0a9a119251c2ef25972645a20ee3468f8f..e5d03ce35705321ea50a497f0cd51cbe5d757dd2 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNr_Vk.h
++++ b/OptiScaler/shaders/dlssnr/DlssNr_Vk.h
+@@ -32,7 +32,7 @@ class DlssNr_Vk : public Shader_Vk
+     // constants and descriptor set must not be rewritten while a frame still in flight reads them. Encode
+     // and resolve are two; the meter, its reduce, eye adaptation, the exposure courier, the downsample and,
+     // during a Tune run, two copies and the stats pass are the others -- about ten, so sixteen.
+-    static constexpr uint32_t kSlotsPerFrame = 16;
++    static constexpr uint32_t kSlotsPerFrame = 64; // passes that feed each other and stacked input styles take one each
+     static constexpr uint32_t kFramesInFlight = 3;
+     static constexpr uint32_t kSlots = kSlotsPerFrame * kFramesInFlight;
+ 
 diff --git a/OptiScaler/shaders/dlssnr/precompile/DlssNr_Shader_Vk.h b/OptiScaler/shaders/dlssnr/precompile/DlssNr_Shader_Vk.h
 index f225919a2e6da85c261f660c1794c38e96899ac7..18b09374115e3c1229bb0118bb5257014eabd6c1 100644
 --- a/OptiScaler/shaders/dlssnr/precompile/DlssNr_Shader_Vk.h
@@ -39277,6 +40182,32 @@ index a268900d1bd4fedd1d7441281d1fb516a02ca565..e921a6f3d0693f873a9499d13aae5f4e
          }
          // A missing or absurd sample falls through to the CPU value the meter path still maintains.
      }
+diff --git a/OptiScaler/shaders/magnifier/Magnifier_Vk.cpp b/OptiScaler/shaders/magnifier/Magnifier_Vk.cpp
+index ae722f3650a932861cc0e520495896d1d9a928ee..2ad028bb52dfd3b3a36c10d52fce3382bf08440c 100644
+--- a/OptiScaler/shaders/magnifier/Magnifier_Vk.cpp
++++ b/OptiScaler/shaders/magnifier/Magnifier_Vk.cpp
+@@ -33,6 +33,21 @@ Magnifier_Vk::Magnifier_Vk(std::string InName, VkDevice InDevice, VkPhysicalDevi
+ 
+     // Load precompiled shader and create compute pipeline
+     std::vector<char> shaderCode(Magnifier_spv, Magnifier_spv + sizeof(Magnifier_spv));
++#ifdef F5_LINUX
++    // The shader names rgba32f, the host's picture is not one: written without a named format (the host requires
++    // shaderStorageImageWriteWithoutFormat), as in DlssNrSpatial_Vk.cpp
++    {
++        std::vector<uint32_t> words(shaderCode.size() / 4);
++        std::memcpy(words.data(), shaderCode.data(), shaderCode.size());
++        for (size_t i = 5; i < words.size() && (words[i] >> 16) != 0; i += words[i] >> 16)
++            if ((words[i] & 0xffff) == 25 && words[i + 7] == 2)
++                words[i + 8] = 0;
++        const uint32_t capability[2] = { 2u << 16 | 17, 56 };
++        words.insert(words.begin() + 5, capability, capability + 2);
++        shaderCode.resize(words.size() * 4);
++        std::memcpy(shaderCode.data(), words.data(), shaderCode.size());
++    }
++#endif
+     if (!CreateComputePipeline(_device, _pipelineLayout, &_pipeline, shaderCode))
+     {
+         LOG_ERROR("[{0}] Failed to create pipeline!", _name);
 diff --git a/external/streamline/sl_pcl.h b/external/streamline/sl_pcl.h
 index dec5855cc224d6286c6957977325eead4c7fefff..f13372178869f7753ea42a5b95f2b9c1e4b14d62 100644
 --- a/external/streamline/sl_pcl.h

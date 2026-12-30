@@ -6,8 +6,8 @@ A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR
 
 ## What you need
 
-- **A GeForce RTX 40 or RTX 50 card.** Only the RTX 5070 has been tested. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20 and RTX 30 are not supported.
-- **Or a Radeon RX 7000 or RX 9000 card, as a first test.** See [AMD](#amd-first-test) below: the steps are different.
+- **A GeForce RTX 40 or RTX 50 card.** It is developed on an RTX 5070, and a tester has run it on an RTX 5070 Ti. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20 and RTX 30 are not supported.
+- **Or a Radeon RX 7000 or RX 9000 card, still experimental.** See [AMD](#amd-experimental) below: the steps are different.
 - PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version was built and tested on PengVIn `8462b442`; on another one, the installer tells you if it doesn't fit.
 - An up-to-date Linux (glibc 2.43 or newer), with `git`, `cargo`, `cc`, `glslangValidator`, `python3` and `numpy`.
 - **Your own copy of `nvngx_dlssnr.dll`, version 310.9.16.** It is not included because it belongs to NVIDIA and can't be redistributed. The installer checks the version.
@@ -25,9 +25,9 @@ It generates the network from the DLL, tests it on your GPU and builds PengVIn w
 
 Updating from an older version of this mod? Do the same with the new ZIP. Your settings are kept. Coming from 0.4 or older, put the DLL in the folder one more time, because Preset A's network has to be generated from it.
 
-## AMD (first test)
+## AMD (experimental)
 
-**The effect has not been seen working on a real AMD card yet.** Up to 0.5.6 it could not: F5 turned itself off for lack of a file that only NVIDIA installs have, and opening its menu closed the game. 0.5.8 fixes both. It was checked with AMD's Mesa driver simulating an RX 7600, RX 7900 XTX and RX 9070 XT, which runs no graphics, so expect problems and save your work first.
+**A tester with an RX 9000 card reported 0.5.8 working in the game.** The changes in 0.5.9 have only been checked with AMD's Mesa driver simulating an RX 7600, RX 7900 XTX and RX 9070 XT, which runs no graphics. RX 7000 has not been tried on a real card, so save your work first.
 
 On AMD, F5's menu and passes run around the network of [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), by mochizuki0323, which PengVIn itself installs.
 
@@ -41,7 +41,7 @@ What differs from NVIDIA:
 - **NR Pass at** has all three places since 0.5.8. **Before** and **After Super Resolution** work with FSR and with PengVIn's DLSS for AMD. With XeSS, use **Finished Picture**.
 - It starts in **After Super Resolution**. To make it lighter, use **Before Super Resolution**, then Preset B, 1 pass and a lower **Model resolution**.
 - The first time, the network takes a while to build. The picture stays as it is until then, and the menu says so.
-- **Memory**, **Skin texture** and the model's skin mask are not available. The skin mask goes by colour.
+- **Memory**, **Reuse bottleneck** and everything that needs the model's skin mask (**Skin texture**, **Clean skin shadows**, **Skin softening**, **Tone and structure per region**) are not available. The skin mask goes by colour.
 - **Preset** A and B run the models you installed in PengVIn. If one is missing, the other runs.
 
 When you report back, please say your card, your Mesa version, the FPS with NR on and off, and whether the picture looks right.
@@ -66,19 +66,25 @@ Open **PengVIn with F5** from your app menu. The effect is on from the start: Pe
 - Trails behind moving things? Lower **Memory** (0.85 by default), below **Stability**. Lower also weakens the effect; 1 is the strongest effect with the longest trail. **Local Structure** above 1 lengthens trails on Preset B.
 - **Image > Override** and **Sharpness** sharpen the result. Start at 0.3 or 0.4: sharpening also brings back some shimmer.
 - **Skin mask** finds skin with the network itself. **Skin texture** (1 by default, 0 turns it off) strengthens pores, wrinkles and relief on skin only. **Preview mask** shows what counts as skin, in white. If **Mask in use** says "colour", turn on **Read skin from the model**.
-- Skin looks dirty or grainy? Lower **Skin texture**.
+- **Clean skin shadows** (1 by default, 0 turns it off) removes the grain the network draws on skin in shadow. Still grainy? Lower **Skin texture**, or turn on **Skin softening**.
+- **Tone and structure per region** gives skin and the rest of the picture their own strength.
+- **Reuse bottleneck** (on by default) runs the slowest part of the network every other frame. Turn it off if fast motion looks soft.
+- **Input style** changes the picture the network sees: **Watercolour**, **Smooth canvas** and **Structure hint**.
+- **Compare & Debug** shows the game with and without the effect, side by side or with a wipe, and can hold a frame.
+- **Image > Fake HDR**, **F5LUT** and the **Magnifier** also work with Neural Rendering off.
 - Blotchy skin? Lower **Skin Structure** and **Local Structure** to 1.
 
 ## Known gaps
 
-- Whether it works, and how fast, on anything other than the RTX 5070, AMD included.
+- How fast it runs on anything other than the RTX 5070, and whether it works on cards nobody has tried.
 - Output to an HDR display has not been tested.
-- **Before** and **After Super Resolution** showing no effect was reported on 0.5.5. 0.5.6 fixes errors that weakened them, but this has not been confirmed in the game yet. **Finished Picture** works.
+- The new controls in 0.5.9 were checked on a test bench, not in a game yet.
+- Games that upscale on a compute queue only work with **Finished Picture**; the log says so.
 - There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
 - The skin mask can pick up small patches that are not skin, such as light clothes or wood.
 - A faint trail can still remain behind moving things, more so with 2 or more passes.
-- **Faces only** in the input styles still finds skin by colour. **Tone and structure per region** and **Skin softening** are not available on Linux.
-- **Fake HDR** in the Image tab does nothing on Linux yet.
+- **Faces only** in the input styles still finds skin by colour.
+- Upscaler, frame generation and frame rate are PengVIn's own here: F5's pages for them are shown greyed out.
 - Optical F5Low, Superior Scaling with a private DLSS and "Run the model before Super Resolution" are not available on Linux.
 
 ## Report a problem

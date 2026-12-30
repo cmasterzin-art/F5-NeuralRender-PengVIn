@@ -125,7 +125,9 @@ void Overlay(uintptr_t, const pengvin_overlay_t* s)
         ImGui::GetPlatformIO().Renderer_TextureMaxWidth = ImGui::GetPlatformIO().Renderer_TextureMaxHeight = 8192;
         if (auto* t = Test()) PlayTest(*t);
         const bool was = Visible();
-        if (MenuCommon::RenderMenu()) { ImGui::Render(); auto* d = ImGui::GetDrawData(); Textures(s, d); Draw(s, d); }
+        std::unique_lock calm(F5Host::Lock(), std::defer_lock); if (was) (void) calm.try_lock_for(std::chrono::milliseconds(20)); // the recording thread reads the settings the menu writes
+        const bool shown = MenuCommon::RenderMenu(); if (calm) calm.unlock();
+        if (shown) { ImGui::Render(); auto* d = ImGui::GetDrawData(); Textures(s, d); Draw(s, d); }
         const bool on = Visible(); const auto& in = gHost->input;
         if (auto* t = Test(); t && t->step == 1)
         {
@@ -136,7 +138,7 @@ void Overlay(uintptr_t, const pengvin_overlay_t* s)
         if (on != was) { in.focus(in.ctx, on); in.set_cursor_visible(in.ctx, on); }
         if (on) in.block_title(in.ctx, PENGVIN_BLOCK_KEYBOARD | PENGVIN_BLOCK_MOUSE | PENGVIN_BLOCK_ALL_PAD);
     }
-    catch (const std::exception& e) { gFailed = true; gHost->input.focus(gHost->input.ctx, false); Say(PENGVIN_LOG_ERROR, std::string("F5 menu stopped: ") + e.what()); }
+    catch (const std::exception& e) { gFailed = true; gHost->input.focus(gHost->input.ctx, false); gHost->input.set_cursor_visible(gHost->input.ctx, false); Say(PENGVIN_LOG_ERROR, std::string("F5 menu stopped: ") + e.what()); }
 }
 
 bool OnKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods)

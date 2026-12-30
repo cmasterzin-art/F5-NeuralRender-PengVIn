@@ -182,7 +182,7 @@ index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5
          skip_bink: s.title.skip_bink,
          add_ons: s.title.add_ons,
 diff --git a/crates/pengvin-gpu/src/external.rs b/crates/pengvin-gpu/src/external.rs
-index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..7b58f2fa343c7d9cda5dea9587c89b787247425a 100644
+index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b3069592237933 100644
 --- a/crates/pengvin-gpu/src/external.rs
 +++ b/crates/pengvin-gpu/src/external.rs
 @@ -18,6 +18,7 @@ pub mod every;
@@ -201,7 +201,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..7b58f2fa343c7d9cda5dea9587c89b78
      run: impl FnOnce(&Upscale) -> bool,
      after: impl FnOnce(&Upscale),
  ) -> Result<bool, String> {
-@@ -367,14 +369,21 @@ pub fn upscale(
+@@ -367,14 +369,25 @@ pub fn upscale(
      let reactive = optional(reactive, "reactive mask", &mask)?.map(|(_, image)| image);
      let transparency = optional(transparency, "transparency and composition mask", &mask)?.map(|(_, image)| image);
      let (out_va, out_img, destination) = texture(output).map_err(|e| format!("output: {e}"))?;
@@ -209,6 +209,10 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..7b58f2fa343c7d9cda5dea9587c89b78
 +    let list = list.cast::<crate::object::Object>() as This;
 +    let graphics = list::on_graphics_queue(list);
 +    // F5 blits, and its passes are ordered by the graphics queue. DLSS on NVIDIA calls it by itself.
++    if neural.is_some() && !graphics && crate::vk::f5::configured() {
++        static COMPUTE: std::sync::Once = std::sync::Once::new();
++        COMPUTE.call_once(|| tracing::warn!("F5: the title upscales on a compute queue, so Before and After do not run; use Finished Picture"));
++    }
 +    let neural = neural.filter(|_| graphics && crate::vk::f5::configured());
 +    let edits = neural.is_some() && neural::edits_output();
 +    let direct_ok = !edits
@@ -226,7 +230,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..7b58f2fa343c7d9cda5dea9587c89b78
          VK_E5B9G9R9_UFLOAT if !pack => (out_img, FFX_R9G9B9E5_SHAREDEXP, VK_NULL_HANDLE),
          _ => {
              let h = own_image(out_img.width, out_img.height, DXGI_R16G16B16A16_FLOAT, "the intermediate upscaler output")
-@@ -383,14 +392,13 @@ pub fn upscale(
+@@ -383,14 +396,13 @@ pub fn upscale(
                  let packed = e5b9::Packed::new(&destination).map_err(|e| format!("output: {e}"))?;
                  conversion = Some((h.clone(), packed));
              }
@@ -242,7 +246,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..7b58f2fa343c7d9cda5dea9587c89b78
      list::record_foreign(list, *b"UPSC", provider as u32, |cmd| {
          let (color_source, color, color_repaired) = match lights {
              Some(lights) => {
-@@ -416,12 +424,25 @@ pub fn upscale(
+@@ -416,12 +428,25 @@ pub fn upscale(
          };
          let hooked = run_pre_upscale_hooks(&args);
          // Captures and frame generation still take the title's own.
@@ -300,7 +304,7 @@ index d8f521d22b0792baad5277eb2ca9a04b0a2d8ba0..89f0dc10393356b4cf38f0483ab6ae7b
          self.rr.is_some() || matches!(&self.sr, Resolution::Native(slot) if slot.needs_camera())
      }
 diff --git a/crates/pengvin-gpu/src/external/dlss/ngx.rs b/crates/pengvin-gpu/src/external/dlss/ngx.rs
-index 2b0e6ffe8621e4058c1330af0518858993f528dd..b359675e9a6b73c05dfea07cc5b2b5a9b199bb8b 100644
+index 2b0e6ffe8621e4058c1330af0518858993f528dd..cc136696fc013ba52740577340a22522c7cebf9a 100644
 --- a/crates/pengvin-gpu/src/external/dlss/ngx.rs
 +++ b/crates/pengvin-gpu/src/external/dlss/ngx.rs
 @@ -4,6 +4,7 @@ use super::{Active, Files, Frame, Image, Quality, RawFrame, RawImage, Upscale, g
@@ -311,16 +315,19 @@ index 2b0e6ffe8621e4058c1330af0518858993f528dd..b359675e9a6b73c05dfea07cc5b2b5a9
  use crate::vk::ffi::*;
  use crate::vk::ngx::{Create, Device, Evaluate, Feature, NgxImageViewInfoVk, Reconstruction};
  use crate::vk::{NativeImage, VkContext, VkError};
-@@ -111,7 +112,7 @@ impl Slot {
+@@ -111,7 +112,10 @@ impl Slot {
              self.ctx,
              size,
              format,
 -            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
++            VK_IMAGE_USAGE_STORAGE_BIT
++                | VK_IMAGE_USAGE_SAMPLED_BIT
++                | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
++                | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
              VK_IMAGE_ASPECT_COLOR_BIT,
              "DLSS aliased output",
          )?);
-@@ -164,7 +165,8 @@ impl Slot {
+@@ -164,7 +168,8 @@ impl Slot {
              sampled(ctx, &mut self.sampled[2], raw.motion, u.motion, motion)?,
          ];
          let mut output = view(raw.output, u.output);
@@ -330,7 +337,7 @@ index 2b0e6ffe8621e4058c1330af0518858993f528dd..b359675e9a6b73c05dfea07cc5b2b5a9
              let image = self.scratch(output.format, frame.output)?;
              output.image = image.image;
              output.image_view = image.view;
-@@ -249,13 +251,36 @@ impl Slot {
+@@ -249,13 +254,36 @@ impl Slot {
              VK_IMAGE_LAYOUT_GENERAL,
              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
          );
@@ -368,7 +375,7 @@ index 2b0e6ffe8621e4058c1330af0518858993f528dd..b359675e9a6b73c05dfea07cc5b2b5a9
                      jitter: frame.jitter,
                      motion_scale: frame.motion_scale,
                      render: frame.render,
-@@ -265,6 +290,12 @@ impl Slot {
+@@ -265,6 +293,12 @@ impl Slot {
                  },
              )
          };
@@ -381,7 +388,7 @@ index 2b0e6ffe8621e4058c1330af0518858993f528dd..b359675e9a6b73c05dfea07cc5b2b5a9
          transition(
              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
              VK_IMAGE_LAYOUT_GENERAL,
-@@ -288,6 +319,16 @@ impl Slot {
+@@ -288,6 +322,16 @@ impl Slot {
      }
  }
  

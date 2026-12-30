@@ -28,7 +28,7 @@ struct Api
     void (*destroy)(void*) = nullptr;
 };
 struct Host { F5AmdHost at {}; std::string library, root; } g_host; // the strings outlive the host's
-std::atomic<bool> g_on; Api g_api; std::string g_broken; std::mutex g_say; std::string g_status;
+std::atomic<bool> g_on; Api g_api; std::string g_broken; std::mutex g_say, g_making; std::string g_status; std::atomic<unsigned> g_newest; // g_making: one network is built at a time
 void Say(std::string s) { std::lock_guard l(g_say); g_status = std::move(s); }
 bool Open()
 {
@@ -66,8 +66,9 @@ F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
     if (n->network < 0) { Say("DLSSNR-AMD has no model installed."); LOG_ERROR("neural provider: DLSSNR-AMD has no model"); return nullptr; }
     Say("Building the network for this card. The first time takes a while; the picture stays as it is until then.");
     LOG_INFO("neural provider: DLSSNR-AMD network {} (layers {}) for {}x{} is being built", n->network, n->layers, w, h);
-    n->worker = std::thread([n = n.get(), host = g_host.at, root = g_host.root]
+    n->worker = std::thread([n = n.get(), host = g_host.at, root = g_host.root, mine = ++g_newest]
     {
+        std::lock_guard one(g_making); auto Say = [mine](std::string s) { if (mine == g_newest) ::Say(std::move(s)); };
         char why[512] = "";
         n->runtime = g_api.create(host.instance, host.gpu, host.device, host.queue, host.family, host.queueContext, host.lock, host.unlock, root.c_str(), n->w, n->h, VK_FORMAT_R16G16B16A16_SFLOAT, n->network, n->layers, why, sizeof why);
         if (n->runtime) { LOG_INFO("neural provider: DLSSNR-AMD is ready, {}x{}", n->w, n->h); Say({}); }

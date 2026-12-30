@@ -18,7 +18,7 @@ struct Planner {
   struct Arg { Space space; uint64_t at; }; // words from the start of the space; a number as it is
   // kernel -3: the skin mask; -1: zero `gx` words at a[0]; -2: frame.comp's last step for gx tiles, a = {numbers, tiles}
   struct Step { int block, kernel; unsigned gx, gy, warps; std::vector<Arg> a; };
-  enum Kind { Weights, Gains, Floats16, Copy, Bias };
+  enum Kind { Weights, Gains, Floats16, Copy, Bias, Halves16 };
   struct Blob { Kind kind; unsigned to, from, K, N; };
   struct Size { int w, h; };
 
@@ -26,6 +26,7 @@ struct Planner {
   std::vector<Step> steps; std::vector<uint32_t> tables; std::vector<Blob> blobs;
   uint64_t work = 0; unsigned weights = 0;
   uint64_t record = 0, scene = 0; // frame.comp's record of the field (4 words a pixel) and the picture on its way in and out (2 words a pixel)
+  uint64_t vit = 0, vitWords = 0; // what the blocks at the bottom of the network leave: it changes slowest, and may serve two frames
   uint64_t skin = 0; unsigned skinOrder = 0; int cols = 0, rows = 0; // the numbers the skin mask is read from (those of the last block of 256 channels, 256 a token of 16x16 pixels), where each tile of 4x4 tokens lies
   uint64_t noise = 0;             // in the tables, behind what the host fills in: 2 words a pixel of the field, made on the card
 
@@ -135,7 +136,7 @@ private:
         run(b, "p4096_1024_res0_s8_8", N, 32, {{"X", H1}, {"W", mat(m[1])}, {"G", gains(m[1].gain, L)}, {"S", cur}, {"Y", Y8}});
         run(b, "p1024_3072_h_norm", N, 96, {{"X", Y8}, {"W", mat(m[2])}, {"Y", QKV}, {"SC", sc}, {"N", n}});
         run(b, "vit", (N + 3) / 4, 32, {{"X", QKV}, {"Y", CTX}, {"N", n}});
-        run(b, "p1024_1024_res0_s8_8", N, 32, {{"X", CTX}, {"W", mat(m[3])}, {"G", gains(m[3].gain, L)}, {"S", Y8}, {"Y", nxt}}); cur = nxt; continue;
+        run(b, "p1024_1024_res0_s8_8", N, 32, {{"X", CTX}, {"W", mat(m[3])}, {"G", gains(m[3].gain, L)}, {"S", Y8}, {"Y", nxt}}); cur = nxt; vit = cur; vitWords = n * L / 4; continue;
       }
       const unsigned bias = blob(Bias, B.bias, H * 4096, 0, H * 2048);
       auto attend = [&](unsigned tiles) { run(b, "attn64", tiles / 4 * H, 1, {{"X", QKV}, {"B", bias}, {"Y", CTX}, {"Weights", 0}, {"Heads", H}}); };
@@ -156,7 +157,7 @@ private:
       // 32 to 256 channels
       const bool parent = B.kind == Net::Up || B.kind == Net::Post, fused = L <= 128, first = b == 0; const int k0 = first || (parent && b != post) ? 1 : 0, ff = L > 32 ? 3 : 2; const Net::Mat *f = m + k0;
       unsigned pi = 0, si = 0, gu = 0, gm = 0, xi = 0, s = 0; std::string src = "gather";
-      if (first) { src = "features"; std::vector<int> v; const int tw = field.w / 4; for (int t : od[b].t) v.push_back(t < 0 ? -1 : t % tw | t / tw << 16); xi = table(v); gu = blob(Floats16, m[0].at, 16, 32, 512); }
+      if (first) { src = "features"; std::vector<int> v; const int tw = field.w / 4; for (int t : od[b].t) v.push_back(t < 0 ? -1 : t % tw | t / tw << 16); xi = table(v); gu = blob(Halves16, m[0].at, 16, 32, 256); }
       else if (parent) {
         src = b == post ? "main" : "up"; s = B.skip; pi = halved(od[b], *x); si = gather(od[s], od[b]); gu = gains(B.up, L);
         if (b == post) gm = gains(B.main, L); else run(b, name("p", 2 * L, "_", L, "_h_16"), x->size(), 2 * L <= 128 ? 1 : H, {{"X", cur}, {"W", mat(m[0])}, {"Y16", PAR}});
