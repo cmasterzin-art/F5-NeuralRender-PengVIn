@@ -3,6 +3,9 @@
 #include "probe.h"
 #include <dlssnr/DlssNrFeature_Vk.h>
 #include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <thread>
 #include <vector>
 
 namespace
@@ -13,6 +16,7 @@ struct State
     VkDevice d {}; VkBuffer buffer {}; VkDeviceMemory memory {}; const uint16_t* at = nullptr; bool failed = false;
     unsigned calls = 0, turn = ~0u, wait = 0, taken = 0, format = 0, queued = 0;
 } g;
+std::atomic<bool> g_reading; // a thread is on the buffer
 float Half(uint16_t h)
 {
     const int e = h >> 10 & 31, m = h & 1023; const float v = e == 31 ? (m ? NAN : INFINITY) : e ? std::ldexp(1.f + m / 1024.f, e - 15) : std::ldexp(m / 1024.f, -14); return h >> 15 ? -v : v;
@@ -21,15 +25,18 @@ bool Make(const F5Seam& s)
 {
     g.d = s.device; VkBufferCreateInfo b { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO }; b.size = 2 * kBytes; b.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT; if (vkCreateBuffer(g.d, &b, nullptr, &g.buffer)) return false;
     VkMemoryRequirements r; vkGetBufferMemoryRequirements(g.d, g.buffer, &r); VkPhysicalDeviceMemoryProperties mem; vkGetPhysicalDeviceMemoryProperties(s.gpu, &mem);
-    constexpr auto want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; uint32_t type = ~0u;
-    for (uint32_t k = 0; k < mem.memoryTypeCount && type == ~0u; ++k) if ((r.memoryTypeBits >> k & 1) && (mem.memoryTypes[k].propertyFlags & want) == want) type = k;
+    // Cached where there is such a type: RADV's first visible one is write-combined, which the processor reads very slowly.
+    constexpr VkMemoryPropertyFlags seen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT; uint32_t type = ~0u;
+    for (const VkMemoryPropertyFlags want : { seen | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, seen }) for (uint32_t k = 0; k < mem.memoryTypeCount && type == ~0u; ++k) if ((r.memoryTypeBits >> k & 1) && (mem.memoryTypes[k].propertyFlags & want) == want) type = k;
     VkMemoryAllocateInfo a { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO }; a.allocationSize = r.size; a.memoryTypeIndex = type; void* p = nullptr;
     if (type == ~0u || vkAllocateMemory(g.d, &a, nullptr, &g.memory) || vkBindBufferMemory(g.d, g.buffer, g.memory, 0) || vkMapMemory(g.d, g.memory, 0, VK_WHOLE_SIZE, 0, &p)) return false;
     g.at = (const uint16_t*) p; return true;
 }
-void Report()
+// On a thread of its own: the host records its frame meanwhile.
+void Report(const uint16_t* at, unsigned turn, unsigned queued, double white)
 {
-    std::vector<float> light; light.reserve(kTexels); double change = 0, sum = 0; unsigned moved = 0, broken = 0; const uint16_t *a = g.at, *b = g.at + kBytes / 2;
+    std::vector<uint16_t> copy(kBytes); memcpy(copy.data(), at, 2 * kBytes); // both pictures, read once
+    std::vector<float> light; light.reserve(kTexels); double change = 0, sum = 0; unsigned moved = 0, broken = 0; const uint16_t *a = copy.data(), *b = a + kBytes / 2;
     for (unsigned i = 0; i < kTexels; ++i, a += 4, b += 4)
     {
         float l[2]; bool ok = true; double d = 0;
@@ -40,19 +47,26 @@ void Report()
     if (light.empty()) return;
     std::sort(light.begin(), light.end()); auto part = [&](double q) { return light[size_t(q * (light.size() - 1))]; };
     fprintf(stderr, "F5-PROOF %s Super Resolution, queue work %u: the picture given to F5 is %.4g / %.4g / %.4g (dark / middle / bright), white point %.4g; F5 changed it by %.1f%%, %.0f%% of the points; %u not numbers\n",
-            g.turn ? "before" : "after", g.queued, part(.05), part(.5), part(.95), DlssNr::HostWhitePointVk(), sum > 0 ? 100 * change / sum : 0., 100. * moved / light.size(), broken);
+            turn ? "before" : "after", queued, part(.05), part(.5), part(.95), white, sum > 0 ? 100 * change / sum : 0., 100. * moved / light.size(), broken);
 }
 }
 
 void F5Probe::Next(const F5Seam& s)
 {
     if (s.before > 1 || g.failed) return;
-    if (g.wait && !--g.wait) { if (g.taken == 3) Report(); g.taken = 0; }
+    if (g.wait && !--g.wait) 
+    {
+        if (g.taken == 3 && !g_reading.exchange(true))
+            try { std::thread([at = g.at, turn = g.turn, queued = g.queued, white = double(DlssNr::HostWhitePointVk())] { try { Report(at, turn, queued, white); } catch (const std::exception&) {} g_reading = false; g_reading.notify_all(); }).detach(); }
+            catch (const std::exception&) { g_reading = false; }
+        g.taken = 0;
+    }
 }
 
 void F5Probe::Take(const F5Seam& s, const F5Image& i, VkImageLayout layout, int which)
 {
     if (s.before > 1 || g.failed || g.wait) return;
+    if (!which && g_reading) return;
     if (!which)
     {
         if (g.turn != s.before) { g.turn = s.before; g.calls = 0; }
@@ -75,11 +89,13 @@ void F5Probe::Take(const F5Seam& s, const F5Image& i, VkImageLayout layout, int 
         r[k].imageOffset = { int((i.width - kTile) * (2 * (k % kGrid) + 1) / (2 * kGrid) & ~7u), int((i.height - kTile) * (2 * (k / kGrid) + 1) / (2 * kGrid) & ~7u), 0 };
     }
     turn(layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vkCmdCopyImageToBuffer(s.cmd, i.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.buffer, kGrid * kGrid, r); turn(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout);
+    const VkBufferMemoryBarrier seen { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, g.buffer, 0, VK_WHOLE_SIZE };
+    vkCmdPipelineBarrier(s.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &seen, 0, nullptr);
     g.taken |= 1 << which; if (which) { g.wait = kLater * 2; ++g.queued; } // two calls a frame
 }
 
 void F5Probe::Drop()
 {
-    if (!g.d) return;
+    g_reading.wait(true); if (!g.d) return;
     vkDestroyBuffer(g.d, g.buffer, nullptr); vkFreeMemory(g.d, g.memory, nullptr); g = {};
 }

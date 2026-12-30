@@ -7,6 +7,7 @@
 #include "f5_host.h"
 #include "f5_model.h"
 #include "f5_amd.h"
+#include "meter.h"
 #include "model/nvk_model.hpp"
 #include <atomic>
 
@@ -26,9 +27,9 @@ F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_re
 
 void F5Host::RestMemory(void* device, bool now)
 {
-    if (F5Amd::On()) { F5Amd::Tick(now); return; }
+    if (F5Amd::On()) F5Amd::Tick(now);
     if (!now && ++F5Memory::quiet < 600) return;
-    F5Memory::quiet = 0; if (now || !g_features) Backend::forget();
+    F5Memory::quiet = 0; if (!F5Amd::On() && (now || !g_features)) Backend::forget();
     F5Memory::Purge((VkDevice) device);
 }
 
@@ -94,15 +95,16 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
     {
         F5Amd::Vectors v; const auto& m = net.mv; // the adapter reads the whole image
         if (m.image && !mx && !my && InfoOf(motion).Width == mw && InfoOf(motion).Height == mh) v = { m.image, m.format, mw, mh, { m.scale[0], m.scale[1] } };
-        ++g_evaluated; if (reset) ++g_resets;
+        ++g_evaluated; if (reset) ++g_resets; F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkFrom);
         const int rc = F5Amd::Record(f->amd, (VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, v, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
-        g_answers += rc == 1; return rc >= 0;
+        if (F5Host::skin.last) F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkTo); g_answers += rc == 1; return rc >= 0;
     }
     net.rests = F5Host::restBottom;
     net.told = Config::Instance()->DlssNrMemory.value_or_default();
     { const auto& k = F5Host::skin; net.skin = { k.on, k.show, k.first, k.last, k.memory, k.detail, k.colour, k.restDetail, k.restColour, k.texture, k.calm, k.soft, k.softRadius, k.softDetail, k.softRed, k.region, k.toneSkin, k.structureSkin }; }
-    const auto before = net.completed; if (reset || !net.serial) ++g_resets;
+    const auto before = net.completed; if (reset || !net.serial) ++g_resets; F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkFrom);
     const int rc = net.record((VkCommandBuffer) cmd, { in.Image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.Image, VK_IMAGE_LAYOUT_GENERAL }, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, reset != 0, { intensity, structure, tone, skin, style, autoMask != 0 });
+    if (F5Host::skin.last) F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkTo);
     ++g_evaluated; g_answers += net.completed - before; if (rc) LOG_ERROR("neural provider: recording failed ({})", rc); return rc == 0;
 }
 void dlssnr_vk_release(void* feature) { if (feature) { delete static_cast<Feature*>(feature); --g_features; } }

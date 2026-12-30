@@ -126,13 +126,13 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
     if (!s || s->size != sizeof(F5Seam)) return 0;
     try
     {
-        std::lock_guard guard(g_lock); F5Meter::Call meter(s->before); auto& state = State::Instance(); auto* cfg = Config::Instance();
+        const long long came = F5Meter::Clock(); std::lock_guard guard(g_lock); F5Meter::Call meter(s->before, came); auto& state = State::Instance(); auto* cfg = Config::Instance();
         static NVNGX_Parameters* params = new NVNGX_Parameters(API::Vulkan, false);
         if (g_seen != s->device)
         {
             g_seen = s->device; DlssNr::VkExt::NoteDevice(s->device, s->writesWithoutFormat != 0); state.VulkanInstance = s->instance;
             F5Host::SetGpu({ s->vendorId, s->deviceId, (size_t) s->vram, s->gpuName });
-            DropEffects(); F5Steady::Drop(); F5Probe::Drop(); LOG_INFO("host upscaler: {}x{} -> {}x{}, colour format {}, motion format {}, create flags {:#x}", s->render[0], s->render[1], s->output[0], s->output[1], (int) s->colour.format, (int) s->motion.format, s->createFlags);
+            DropEffects(); F5Steady::Drop(); F5Probe::Drop(); F5Meter::Drop(); LOG_INFO("host upscaler: {}x{} -> {}x{}, colour format {}, motion format {}, create flags {:#x}", s->render[0], s->render[1], s->output[0], s->output[1], (int) s->colour.format, (int) s->motion.format, s->createFlags);
         }
         F5Host::RestMemory(s->device, false); DeferredRelease::Collect();
         const bool on = cfg->DlssNrEnabled.value_or_default();
@@ -156,18 +156,19 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
         if (!s->before || (kind == 2 && (s->before == 2 || !on))) { feature->Follow(params, *s); state.currentFeature = feature; state.nvngxExists = true; }
         { const auto entries = DlssNr::PostLutEntries(*cfg); g_lutWanted = std::ranges::any_of(entries, [](auto& e) { return !e.path.empty(); }); }
         static bool ranBefore = false; F5Probe::Next(*s);
-        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); const bool calm = F5Steady::Run(*s, changed ? Steadiness(*cfg) : 0.f); const bool sharp = Sharpen(*s, feature), look = Effects(*s); return sharp || look || changed || calm; }
+        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; F5Meter::Open(s->gpu, s->device, s->cmd); const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); F5Meter::Stamp(s->cmd, F5Meter::Resolved); const bool calm = F5Steady::Run(*s, changed ? Steadiness(*cfg) : 0.f); const bool sharp = Sharpen(*s, feature), look = Effects(*s); F5Meter::Stamp(s->cmd, F5Meter::End); return sharp || look || changed || calm; }
         if (cfg->DlssNrEnabled.value_or_default() && cfg->DlssNrFinishedPicture.value_or_default()) return 0; // its turn is at the present
         if (s->before)
         {
             if (!on) { ranBefore = false; DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, false); return 0; } // off: touches no picture, lets the network's memory go after a while
             const bool runs = cfg->DlssNrEnabled.value_or_default() && cfg->DlssNrRunBeforeSr.value_or_default(); if (runs) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0);
-            bool handled = false; auto* r = DlssNr::EvaluateBeforeUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, handled, rr);
+            F5Meter::Open(s->gpu, s->device, s->cmd); bool handled = false; auto* r = DlssNr::EvaluateBeforeUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, handled, rr); F5Meter::Stamp(s->cmd, F5Meter::Resolved); F5Meter::Stamp(s->cmd, F5Meter::End);
             ranBefore = handled; if (!r || !replaced) return 0;
             const auto& v = r->Resource.ImageViewInfo; *replaced = { v.Image, v.ImageView, v.Format, v.SubresourceRange.aspectMask, v.Width, v.Height }; F5Probe::Take(*s, *replaced, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1); return 1;
         }
         const bool after = cfg->DlssNrEnabled.value_or_default() && !ranBefore; if (after) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_GENERAL, 0);
-        DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, ranBefore); ranBefore = false; F5Steady::Run(*s, on ? Steadiness(*cfg) : 0.f, DlssNr::HostWhitePointVk()); Sharpen(*s, feature); Effects(*s);
+        if (after) F5Meter::Open(s->gpu, s->device, s->cmd);
+        DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, ranBefore); ranBefore = false; if (after) F5Meter::Stamp(s->cmd, F5Meter::Resolved); F5Steady::Run(*s, on ? Steadiness(*cfg) : 0.f, DlssNr::HostWhitePointVk()); Sharpen(*s, feature); Effects(*s); if (after) F5Meter::Stamp(s->cmd, F5Meter::End);
         if (after) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_GENERAL, 1);
     }
     catch (const std::exception& e) { static bool said = false; if (!said) { said = true; LOG_ERROR("host upscaler: {}", e.what()); } }
@@ -175,7 +176,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
 }
 extern "C" __attribute__((visibility("default"))) void pengvin_f5_device_gone_v1(VkDevice device)
 {
-    std::lock_guard guard(g_lock); if (device != g_seen) return; DropEffects(); F5Steady::Drop(); F5Probe::Drop(); DlssNr::ShutdownVkForDevice(device, "the host is destroying the device"); DeferredRelease::ReleaseOwner((uint64_t) device); F5Host::RestMemory(device, true); DlssNr::VkExt::ForgetDevice(device); g_seen = VK_NULL_HANDLE;
+    std::lock_guard guard(g_lock); if (device != g_seen) return; DropEffects(); F5Steady::Drop(); F5Probe::Drop(); F5Meter::Drop(); DlssNr::ShutdownVkForDevice(device, "the host is destroying the device"); DeferredRelease::ReleaseOwner((uint64_t) device); F5Host::RestMemory(device, true); DlssNr::VkExt::ForgetDevice(device); g_seen = VK_NULL_HANDLE;
 }
 extern "C" __attribute__((visibility("default"))) int pengvin_f5_enabled_v1(void)
 {

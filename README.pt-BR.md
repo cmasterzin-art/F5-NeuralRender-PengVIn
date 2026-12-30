@@ -27,7 +27,7 @@ Já tem uma versão anterior do mod? Faça o mesmo com o ZIP novo. Suas opções
 
 ## AMD (experimental)
 
-**Um testador com uma placa RX 9000 contou que a 0.5.8 funcionou no jogo.** As mudanças da 0.5.9 só foram conferidas com o driver Mesa da AMD simulando uma RX 7600, uma RX 7900 XTX e uma RX 9070 XT, o que não desenha nada. A série RX 7000 ainda não foi testada numa placa de verdade, então salve o que estiver fazendo antes.
+**Testadores já rodaram a 0.5.8 e a 0.5.9 no jogo com placas RX 9000.** As mudanças da 0.6.0 ainda não rodaram numa placa AMD de verdade: foram conferidas com uma rede substituta numa RTX 5070 e com o driver Mesa da AMD simulando placas RX 7000 e RX 9000, o que não desenha nada. A série RX 7000 ainda não foi testada numa placa de verdade, então salve o que estiver fazendo antes.
 
 Na AMD, o menu e os passes do F5 rodam em volta da rede do [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), de mochizuki0323, que o próprio PengVIn instala.
 
@@ -39,12 +39,12 @@ Na AMD, o menu e os passes do F5 rodam em volta da rede do [DLSSNR-AMD](https://
 O que muda em relação à NVIDIA:
 
 - Desde a 0.5.8, **NR Pass at** tem os três lugares. **Before** e **After Super Resolution** funcionam com o FSR e com o DLSS do PengVIn para AMD. Com o XeSS, use **Finished Picture**.
-- Ele começa em **After Super Resolution**. Para ficar mais leve, use **Before Super Resolution**, depois o Preset B, 1 passe e **Model resolution** menor.
-- Na primeira vez a rede demora para ser montada. Até lá a imagem fica como está, e o menu avisa.
+- Ele começa em **After Super Resolution**. Para ficar mais leve, diminua **Model resolution** com o **Superior Scaling** (veja [Superior Scaling](#superior-scaling)), depois use o Preset B, 1 passe, ou **Before Super Resolution**. Na log de um testador com uma RX 9060 XT (0.5.9, Preset A), o F5 levou cerca de 14,7 ms por quadro com a rede em 2560x1440 e cerca de 6,4 ms em 1696x960.
+- A rede demora para ser montada na primeira vez e sempre que você muda **Model resolution** ou **Preset**. Até lá a imagem fica como está, e o menu avisa.
 - **Memory**, **Reuse bottleneck** e tudo que precisa da máscara de pele da rede (**Skin texture**, **Clean skin shadows**, **Skin softening**, **Tone and structure per region**) não existem. A máscara de pele vai pela cor.
 - Os **Preset** A e B rodam os modelos que você instalou no PengVIn. Se faltar um, roda o outro.
 
-Ao contar como foi, diga a placa, a versão do Mesa, o FPS com o NR ligado e desligado, e se a imagem ficou certa.
+Ao contar como foi, diga a placa, a versão do Mesa, o FPS com o NR ligado e desligado, e se a imagem ficou certa. As linhas `F5-METER` do registro agora dizem quanto do tempo vai para cada etapa.
 
 ## Quando o PengVIn atualizar
 
@@ -61,7 +61,7 @@ Abra **PengVIn with F5** no menu de aplicativos. O efeito já vem ligado: a opç
 - **NR Pass at** escolhe onde o efeito roda. **Before Super Resolution** é o mais leve. **After** e **Finished Picture** rodam no tamanho da tela e custam bem mais.
 - **Preset** escolhe a rede. O **Preset A** é o maior e mais antigo: muda mais o ambiente e a luz, e custa cerca de 70% mais tempo por passe. O **Preset B** é o novo, mais leve. **Default** roda o B.
 - **Local Tone** define quanto a luz do ambiente muda, e **Local Structure**, o detalhe fino. Acima de 1, a estrutura fica mais forte no Preset A, mas no B ela enfraquece o efeito todo: nele, deixe em 1 ou menos e suba o tom.
-- Ficou pesado? Use o Preset B, 1 passe, depois **Before Super Resolution**, depois **Model resolution** menor.
+- Ficou pesado? Use o Preset B, 1 passe, depois **Model resolution** menor com o **Superior Scaling**, depois **Before Super Resolution**.
 - Ainda cintila? Aumente **Stability** (vem em 0,60), logo acima de **Pass 1**. Se coisas rápidas ficarem borradas, diminua.
 - Rastro atrás do que se move? Diminua **Memory** (vem em 0,85), abaixo de **Stability**. Menos também enfraquece o efeito; 1 dá o efeito mais forte e o rastro mais longo. **Local Structure** acima de 1 alonga o rastro no Preset B.
 - **Image > Override** e **Sharpness** dão nitidez ao resultado. Comece em 0,3 ou 0,4: a nitidez também traz de volta um pouco da cintilância.
@@ -74,17 +74,31 @@ Abra **PengVIn with F5** no menu de aplicativos. O efeito já vem ligado: a opç
 - **Image > Fake HDR**, **F5LUT** e **Magnifier** também funcionam com o Neural Rendering desligado.
 - Pele com manchas? Baixe **Skin Structure** e **Local Structure** para 1.
 
+## Superior Scaling
+
+A melhor forma do F5 de rodar a rede em resolução menor, agora na NVIDIA e na AMD. Vem desligado.
+
+1. Na página **NR Input**, baixe **Model resolution** para cerca de 67%.
+2. Na página **NR Output**, em **Upscale Mode**, escolha **Superior Scaling**.
+3. Escolha o **Temporal stabilizer**: **Light** (o padrão) ou **Strong** cintilam menos, **Off** guarda mais do detalhe fino da rede em movimento.
+
+No Windows o estabilizador é um DLSS próprio do F5, o que não é possível aqui. Este porte tem um próprio, que não precisa de nenhuma biblioteca da NVIDIA. Não é DLSS e não fica exatamente igual à versão do Windows.
+
+- Roda com 1 passe, sem **Compress screen edges** e sem **Reuse detail**. Fora disso roda o **Matched residual**, e o menu diz por quê.
+- **Also at 100% and above** usa o estabilizador também na resolução cheia.
+- Gasta um pouco de memória de vídeo: pelo cálculo, cerca de 70 MB em 1440p com 67% e até 330 MB em 4K com 100%.
+
 ## O que ainda não se sabe
 
 - Com que velocidade roda fora da RTX 5070, e se funciona nas placas ainda não testadas. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
 - A saída em monitor HDR não foi testada.
-- Os controles novos da 0.5.9 foram conferidos em bancada, ainda não num jogo.
+- O Superior Scaling e as outras mudanças da 0.6.0 foram conferidos em bancada, ainda não num jogo.
 - Jogos que fazem o upscaling numa fila de compute só funcionam com **Finished Picture**; o registro avisa.
 - A máscara de pele pode pegar manchas pequenas que não são pele, como roupa clara ou madeira.
 - Ainda pode ficar um rastro fraco atrás do que se move, mais ainda com 2 ou mais passes.
 - **Faces only**, nos estilos de entrada, ainda acha a pele pela cor.
 - Upscaler, geração de quadros e taxa de quadros são do próprio PengVIn aqui: as páginas do F5 para isso aparecem apagadas.
-- Optical F5Low, Superior Scaling com DLSS privado e "Run the model before Super Resolution" não existem no Linux.
+- Optical F5Low, o Direct DLSS SR do Superior Scaling e "Run the model before Super Resolution" não existem no Linux.
 
 ## Relatar um problema
 

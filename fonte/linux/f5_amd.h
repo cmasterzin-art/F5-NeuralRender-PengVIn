@@ -13,7 +13,7 @@ struct Tuning { float intensity = 1, structure = 1, tone = 1, skin = -1; int sty
 struct Net;
 Net* Make(uint32_t w, uint32_t h, bool large); // built on a thread of its own; until it is done the picture passes unchanged
 int Record(Net*, VkCommandBuffer, Picture in, Picture out, const Vectors&, bool reset, const Tuning&); // 1 the network ran, 0 not yet, -1 failed
-void Drop(Net*); // let go some frames later
+void Drop(Net*); // let go some frames later; one that is not built yet never will be
 void Tick(bool now); // once a call; `now`: the device is idle and about to go
 std::string Status(); // what the menu says while there is no answer; empty: nothing to say
 }

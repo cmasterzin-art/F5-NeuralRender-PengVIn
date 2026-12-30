@@ -27,7 +27,7 @@ if [[ ! $placa ]]; then
 fi
 [[ $placa ]] || para 'This version is for GeForce RTX 40 and RTX 50 and Radeon RX 7000 and RX 9000 cards, and none was found in this computer.'
 if [[ $placa == AMD* ]]; then
-  printf '\nAMD support is experimental: the effect has not been confirmed on a real AMD card yet. At worst, it can freeze the display and force a reboot.\nSave your work and close your games.\n'
+  printf '\nAMD support is experimental: testers have run it on RX 9000 cards, but nobody has tried an RX 7000 yet, nor this version on any AMD card. At worst, it can freeze the display and force a reboot.\nSave your work and close your games.\n'
   read -r -p 'Continue? [y/N] ' r || r=; [[ $r == [yYsS]* ]] || para 'Nothing was installed.'
 elif [[ $placa != tested ]]; then
   printf '\nYour card is an %s model that has not been tested yet; only the RTX 5070 has.\nBefore installing, a short test runs the network on it. At worst, it can freeze the display and force a reboot.\nSave your work and close your games.\n' "$placa"

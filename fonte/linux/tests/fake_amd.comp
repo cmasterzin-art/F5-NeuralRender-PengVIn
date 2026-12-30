@@ -1,0 +1,8 @@
+#version 460
+// The answer fake_amd.cpp gives: a change that belongs to what is in the picture, and a shimmer that does not.
+layout(local_size_x = 8, local_size_y = 8) in; layout(binding = 0, rgba16f) uniform readonly image2D from; layout(binding = 1, rgba16f) uniform writeonly image2D into; layout(push_constant) uniform P { uint frame; float shimmer; };
+float hash(uvec3 v) { v = v * 1664525u + 1013904223u; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= v >> 16u; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; return float(v.x >> 8) / 16777216. - .5; }
+void main() { const ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = imageSize(from); if (any(greaterThanEqual(p, s))) return; const vec4 c = imageLoad(from, p); vec3 round_ = vec3(0.);
+  for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) round_ += imageLoad(from, clamp(p + ivec2(x, y), ivec2(0), s - 1)).rgb; round_ /= 25.;
+  const vec3 edit = .6 * (c.rgb - round_) + .15 * (c.rgb - .5) * vec3(1., .6, -.4); const vec3 noise = vec3(hash(uvec3(p, frame)) + hash(uvec3(p / 4 + 9999, frame)));
+  imageStore(into, p, vec4(c.rgb + edit + shimmer * noise, c.a)); }

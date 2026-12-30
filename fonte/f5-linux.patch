@@ -162,7 +162,7 @@ index 1beb28e17b16b9cfeb1bd83f79e1e0d3521de3ef..bf3d7e86cf4ef6681d57d9efd579d004
  
  #define VK_USE_PLATFORM_WIN32_KHR
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
-index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..10c78df64bc0b0032064e9f53c424cbbc58a6c14 100644
+index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..0e0cfe74a686140811f051675380211bfab3d195 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 +++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 @@ -2,6 +2,11 @@
@@ -272,7 +272,19 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..10c78df64bc0b0032064e9f53c424cbb
      auto snippet = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx_dlssnr.dll");
  
      if (!snippet.has_value())
-@@ -811,10 +859,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
+@@ -735,7 +783,11 @@ std::optional<std::filesystem::path> FindSnippet()
+ #include "DlssNr_DetailReuse_Vk.inl"
+ #include "DlssNr_Spatial_Vk.inl"
+ #include "DlssNr_Superior_Vk.inl"
++#ifdef F5_LINUX
++#include "superior_temporal.inl" // linux/: a pass of our own in the private DLSS's place
++#else
+ #include "DlssNr_SuperiorPrivate_Vk.inl"
++#endif
+ #include "DlssNr_SceneCut_Vk.inl"
+ 
+ // The game's depth for the resolve's depth fade (shaders/dlssnr/DlssNr_DepthFade.h). Read as a sampled image in
+@@ -811,10 +863,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
  // model stays (g_vk.feature is released only with the device or on Retry/off), but NR runs on the bridge's D3D12
  // device, and the menu has to show that route's controls. That is told by the seam going quiet WHILE a bridge is up; a
  // native Vulkan game that stops calling DLSS for a while (a menu, a loading screen) has no bridge and stays native.
@@ -297,18 +309,6 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..10c78df64bc0b0032064e9f53c424cbb
  
      // With Finished Picture on and NR enabled, NR on a Vulkan game is the D3D12 engine on the private device
      // (native/NativeDriverVk.cpp); a Vulkan model that is still alive (released after the off delay) is not what runs,
-@@ -898,7 +960,11 @@ Spatial::Published EdgeCompressionStatusVk() { return EdgeCompressionVk::Publish
- 
- std::string SuperiorStatusVk() { return SuperiorVk::Status(); }
- 
-+#ifdef F5_LINUX
-+bool SuperiorSrUnavailableVk() { return true; } // PengVIn owns NVIDIA's DLSS here, a second one cannot be made
-+#else
- bool SuperiorSrUnavailableVk() { return SuperiorVk::Private::srUnavailable.load(); }
-+#endif
- 
- unsigned long long VkFrameClock()
- {
 @@ -1047,6 +1113,11 @@ static void NoteOnVk()
      g_vkOffReleaseTried = false;
  }
@@ -1128,7 +1128,7 @@ index 4300aa64f55eb878f648db71ef15f524becafe68..9f1ddca6324db54f9d21a732400209bd
  
  void LoadAnchors(const std::string& serialized)
 diff --git a/OptiScaler/dlssnr/DlssNr_Menu.cpp b/OptiScaler/dlssnr/DlssNr_Menu.cpp
-index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44f4f04830 100644
+index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..9ca68e0210d5047d06e868dcdec12715489eeb01 100644
 --- a/OptiScaler/dlssnr/DlssNr_Menu.cpp
 +++ b/OptiScaler/dlssnr/DlssNr_Menu.cpp
 @@ -81,6 +81,10 @@
@@ -1283,7 +1283,72 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44
  
          // A strength slider for a style that is on, with its Reset (1.0) beside it
          const auto strength = [&](const char* label, const char* resetId, float& value, uint32_t style)
-@@ -6422,6 +6477,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -5904,13 +5959,56 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
+             "Matched residual: only NR's changes; less blur and colour shift.\n"
+             "NVIDIA residual: only the changes, NVIDIA's way; with Upscale Method Bilinear, also kept on "
+             "their side of edges.\n"
++#ifdef F5_LINUX
++            "Superior Scaling: its own downsample, frequency shaping and edge-aware enlargement, with an optional "
++            "temporal stabilizer that steadies NR over time. Runs on NVIDIA and AMD cards alike, with one model pass and "
++            "without Compress screen edges or Reuse detail; where it cannot run, Matched residual is used and the line "
++            "below says why. At 100% and above it runs with the stabilizer on (Also at 100% and above); the other modes "
++            "use the original Classic composition there, and a saved residual choice returns when Model resolution is "
++            "reduced.");
++#else
+             "Superior Scaling: its own Area downsample, frequency shaping and optional private DLSS to steady NR "
+             "over time, including at 100% with Compress screen edges. On native Vulkan it runs with No DLSS, CNN or "
+             "Transformer below 100% and with CNN or Transformer at 100% and above (Also at 100% and above), one model "
+             "pass, without Compress screen edges or Reuse detail; where it "
+             "cannot run, Matched residual is used. At 100% and above, the ordinary modes use the "
+             "original Classic composition; a saved residual choice returns when Model resolution is reduced.");
++#endif
++
++#ifdef F5_LINUX
++        if (superior)
++        {
++            // The saved values are the Windows build's: 0 No DLSS, 1 CNN, 11 Transformer.
++            static const char* presets[] = { "Off", "Light (recommended)", "Strong" };
++            static constexpr unsigned choices[] = { DlssNr::SuperiorScaling::NoPrivateDlss,
++                                                    DlssNr::SuperiorScaling::CnnPreference,
++                                                    DlssNr::SuperiorScaling::TransformerK };
++            const auto selected =
++                DlssNr::SuperiorScaling::Preset(config->DlssNrSuperiorScalingPreset.value_or_default());
++            int preset = selected == choices[0] ? 0 : selected == choices[2] ? 2 : 1;
++            if (Ui::Combo("Temporal stabilizer", &preset, presets, IM_ARRAYSIZE(presets)))
++                config->DlssNrSuperiorScalingPreset = choices[preset];
++            HelpMarker("Steadies NR's changes from frame to frame, using the game's motion and depth. It is F5's own pass, "
++                       "not DLSS, and works the same on NVIDIA and AMD.\n\n"
++                       "Off: fastest. NR's changes are shown as the network gives them.\n\n"
++                       "Light: a short memory. Less shimmer for little time.\n\n"
++                       "Strong: a longer memory. Steadier for the same time, and a little softer while the picture moves.");
+ 
++            ImGui::BeginDisabled(preset == 0);
++            bool atNative = config->DlssNrSuperiorAtNative.value_or_default();
++            if (Ui::Checkbox("Also at 100% and above", &atNative))
++                config->DlssNrSuperiorAtNative = atNative;
++            ImGui::EndDisabled();
++            HelpMarker("Off: Superior Scaling runs only while Model resolution is below 100%.\n"
++                       "On: it also runs at 100% and above, for its stabilizer. Above 100% NR still works at the larger size; "
++                       "its result is brought back to the screen's size first and the stabilizer steadies that. Like below "
++                       "100%, Superior's own composition then leaves out Depth fade.");
++            ImGui::TextDisabled("Direct DLSS SR needs a DLSS of its own and is not available on Linux.");
++
++            if (const auto status = DlssNr::SuperiorStatusVk(); !status.empty())
++                ImGui::TextWrapped("%s", status.c_str());
++        }
++#else
+         if (superior)
+         {
+             static const char* presets[] = { "No DLSS", "CNN (recommended)", "Transformer" };
+@@ -6025,6 +6123,7 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
+             else if (const auto status = DlssNr::SuperiorScaling::Status(); !status.empty())
+                 ImGui::TextWrapped("%s", status.c_str());
+         }
++#endif
+ 
+         if (!reduced || superior)
+             ImGui::BeginDisabled();
+@@ -6422,6 +6521,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
      if (runningPasses < 2)
          ImGui::TextDisabled("One pass: the settings for Pass 2 and up show when Model passes is 2 or more.");
  
@@ -1306,7 +1371,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44
      if (NrCard card("Pass 1", menuResScale); card.IsOpen())
      {
          int style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
-@@ -6513,7 +6584,81 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6513,7 +6628,81 @@ static void RenderPassesPage(Config* config, float menuResScale)
      // The skin mask the controls below read: where it comes from, how steady it is, and a preview. It is used by the
      // strength sliders, the input styles' Faces only and the per-region look, so it is not behind any of their
      // switches.
@@ -1388,7 +1453,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44
      if (NrCard card("Skin mask", menuResScale, false); card.IsOpen())
      {
          // The reader's setting is latched when it is first read (ModelTap::Enabled), so latch it here, before the
-@@ -6596,11 +6741,11 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6596,11 +6785,11 @@ static void RenderPassesPage(Config* config, float menuResScale)
          if (preview)
              ImGui::TextDisabled("Preview shows: %s", inUse ? "the model's mask" : "the colour-based mask");
      }
@@ -1401,7 +1466,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44
          const unsigned int regionPasses = config->DlssNrUseProxy.value_or_default()
                                                ? 1u
                                                : std::clamp(config->DlssNrPasses.value_or_default(), 1u, passLimit);
-@@ -6636,7 +6781,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6636,7 +6825,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
          ImGui::EndDisabled();
          HelpMarker("Skin and the rest get their own Local tone and Local structure, inside the model.\n"
                     "The sliders below multiply your Local values per region (0 to 3, product capped at 3).\n"
@@ -1410,7 +1475,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44
                     "The model runs in its second mode: the Skin structure control no longer applies on the pass(es) "
                     "that follow, and the picture differs slightly even at equal values.\n"
                     "Skin edges follow the previous frame, so they lag on fast movement. Without a model mask, "
-@@ -6854,7 +6999,6 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6854,7 +7043,6 @@ static void RenderPassesPage(Config* config, float menuResScale)
              // only
              {
                  ImGui::Separator();
@@ -1418,7 +1483,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..aeb7d8623bbdbd8322d2f8d0cf37ea44
                  const bool scatterUnavailable = vulkanApi || !tapOn;
                  ImGui::BeginDisabled(scatterUnavailable);
                  bool scatter = config->DlssNrSkinScatter.value_or_default();
-@@ -6867,7 +7011,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6867,7 +7055,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
                             "and before the post-NR grade.\n"
                             "Needs the model's skin mask (Skin mask card above); with the colour test as the mask "
                             "it stays off, because that test also marks warm scenery.\n"
@@ -1466,42 +1531,76 @@ index d6867c1f2b65173a8710340d199e2152df11cb99..847f5f87b6949b3fbe6ec70ecf257a82
                      CreateImage(answer, l.ordinaryW, l.ordinaryH, working, true) &&
                      (!supersample || (CreateImage(proxyNative, l.nativeW, l.nativeH, working, true) &&
                                        CreateImage(answerNative, l.nativeW, l.nativeH, working, true)));
-diff --git a/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl b/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl
-index 4561731cc2e172e2eb6d7c7805c74f3133f762cb..558e4d997e95449b2000346e349319a868676c0a 100644
---- a/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl
-+++ b/OptiScaler/dlssnr/DlssNr_SuperiorPrivate_Vk.inl
-@@ -71,7 +71,12 @@ unsigned waited = 0, failures = 0;
- unsigned wantedPreset = 0, actualPreset = 0;
- uint32_t builtW = 0, builtH = 0;
- bool builtInverted = false;
--std::atomic<bool> srUnavailable { false }; // no usable NGX DLSS SR here: not tried again until Superior is selected again
+diff --git a/OptiScaler/dlssnr/DlssNr_SuperiorVkRule.h b/OptiScaler/dlssnr/DlssNr_SuperiorVkRule.h
+index d1f6b621abcd2dd8f391e065bcc48050c22cbb61..66fc8c02ed882414e34f04e9302c47695d6e783f 100644
+--- a/OptiScaler/dlssnr/DlssNr_SuperiorVkRule.h
++++ b/OptiScaler/dlssnr/DlssNr_SuperiorVkRule.h
+@@ -69,8 +69,13 @@ constexpr const char* Describe(Outcome outcome)
+     case Outcome::Runs:
+         return "";
+     case Outcome::NotReduced:
 +#ifdef F5_LINUX
-+constexpr bool kNoSr = true; // PengVIn owns NVIDIA's DLSS
++        return "At 100% Model resolution and above, Superior Scaling needs a temporal stabilizer that works (Light or "
++               "Strong) and Also at 100% and above on; the ordinary composition is used.";
 +#else
-+constexpr bool kNoSr = false;
+         return "On Vulkan, Superior Scaling works below 100% Model resolution, and at 100% and above with CNN or "
+                "Transformer while Also at 100% and above is on; otherwise the Matched residual composition is used.";
 +#endif
-+std::atomic<bool> srUnavailable { kNoSr }; // no usable NGX DLSS SR here: not tried again until Superior is selected again
- std::string privateBrokenSaid; // what the status line says for privateBroken, when it is not the passes (menu thread: statusLock)
- bool privateBroken = false; // the private DLSS's own passes would not build: No DLSS, until Superior is selected again
- bool resetNext = true;      // this generation's history starts over (the DLSS Reset flag, the ghost history)
-@@ -282,7 +287,7 @@ void Rebuild(VkDevice device, bool ngxGone)
- // Superior Scaling selected again: no DLSS SR here, or a creation that failed, is tried afresh.
- void Reselected(VkDevice device)
+     case Outcome::Packed:
+         return "Superior Scaling does not run with Compress screen edges on Vulkan yet; Matched residual is used.";
+     case Outcome::MorePasses:
+diff --git a/OptiScaler/dlssnr/DlssNr_Superior_Vk.inl b/OptiScaler/dlssnr/DlssNr_Superior_Vk.inl
+index 4ceae2faf22ac47e146bdb76114fa1818b8df23c..89d6469ab890101c1a785a2a123e897955096ff5 100644
+--- a/OptiScaler/dlssnr/DlssNr_Superior_Vk.inl
++++ b/OptiScaler/dlssnr/DlssNr_Superior_Vk.inl
+@@ -77,6 +77,10 @@ void Publish(const std::string& text)
  {
--    srUnavailable = false;
-+    srUnavailable = kNoSr;
-     privateBroken = false;
-     privateBrokenSaid.clear();
-     if (phase == Phase::Failed)
-@@ -318,7 +323,7 @@ void Release(bool deviceAlive)
+     std::lock_guard<std::mutex> lock(statusLock);
+     status = text;
++#ifdef F5_LINUX
++    if (!text.empty())
++        privateStatus.clear(); // the stabilizer does not run then: its last line is about another frame
++#endif
+ }
+ 
+ bool HoldsImages() { return depth.Valid() || motion.Valid() || low.Valid(); }
+@@ -189,6 +193,7 @@ bool MainOnlyGains()
+     {
+         mainOnly = false;
+         version_t version {};
++#ifndef F5_LINUX // the network is made from 310.9's
+         const auto snippet = FindSnippet();
+ 
+         if (snippet.has_value() && Util::GetFileVersion(snippet->wstring(), &version))
+@@ -196,6 +201,7 @@ bool MainOnlyGains()
+         else
+             LOG_WARN("DLSS-NR Vulkan Superior Scaling: the model's version is unavailable; using the 310.9 preset "
+                      "semantics for the frequency gains");
++#endif
      }
  
-     choice = {};
--    srUnavailable = false;
-+    srUnavailable = kNoSr;
-     privateBroken = false;
-     ghostFormatsChecked = false;
-     ownerDevice = VK_NULL_HANDLE;
+     return *mainOnly;
+@@ -309,6 +315,12 @@ Rule::Outcome Begin(VkCommandBuffer cmd, const Config& cfg, VkDevice device, VkP
+         lastRaster = raster;
+ 
+         if (outcome == Rule::Outcome::Runs)
++#ifdef F5_LINUX
++            LOG_INFO("DLSS-NR Vulkan Superior Scaling: running at {}x{}{}", workW, workH,
++                     raster == Raster::Model    ? ""
++                     : raster == Raster::Native ? " (Also at 100% and above)"
++                                                : " (above 100%: on the supersampled answer averaged to native)");
++#else
+             LOG_INFO("DLSS-NR Vulkan Superior Scaling: running, {}",
+                      raster == Raster::Model ? "the model works on " + std::to_string(workW) + "x" + std::to_string(workH)
+                      : raster == Raster::Native
+@@ -316,6 +328,7 @@ Rule::Outcome Begin(VkCommandBuffer cmd, const Config& cfg, VkDevice device, VkP
+                                " (Also at 100% and above): the private DLSS steadies the native raster"
+                          : "above 100%: the model supersamples, the private DLSS steadies the native " +
+                                std::to_string(workW) + "x" + std::to_string(workH) + " pair after the down-leg");
++#endif
+         else if (outcome != Rule::Outcome::NotSelected)
+             LOG_INFO("DLSS-NR Vulkan Superior Scaling: {}", Rule::Describe(outcome));
+         else if (everSelected)
 diff --git a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
 index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997251a5a0b 100644
 --- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
@@ -1920,6 +2019,65 @@ index d971114bd65b3a0eb95e27d01bb8f5c34a650076..e8b2b24fcec519a57aff8a05e77b5a01
  
      if (!CreateComputePipeline(_device, _pipelineLayout, &_pipeline, colourCode) ||
          !CreateComputePipeline(_device, _pipelineLayout, &_guidesPipeline, guidesCode))
+diff --git a/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.cpp b/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.cpp
+index 2b1f3ed57f7682866d60328b967a78e42dd3e000..b4e061ede92a499773c3f23f045774a233864410 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.cpp
++++ b/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.cpp
+@@ -34,6 +34,9 @@
+ #include "superior/precompile_vk/host_uniform_joint_minified_guides_Shader_Vk.h"
+ #include "superior/precompile_vk/host_uniform_joint_minified_guides_quantized_Shader_Vk.h"
+ #include "superior/precompile_vk/host_uniform_surface_guides_Shader_Vk.h"
++#ifdef F5_LINUX
++#include "gen/superior_temporal_spv.h"
++#endif
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -45,6 +48,7 @@ struct BlobCode
+     const unsigned char* data;
+     size_t size;
+     const char* name;
++    const char* entry = "CSMain";
+ };
+ 
+ BlobCode CodeOf(DlssNrSuperior_Vk::Blob blob)
+@@ -113,6 +117,12 @@ BlobCode CodeOf(DlssNrSuperior_Vk::Blob blob)
+         return { private_ghost_decode_seed_spv, sizeof(private_ghost_decode_seed_spv), "ghost decode" };
+     case B::GhostRingsInPlace:
+         return { private_ghost_rings_inplace_spv, sizeof(private_ghost_rings_inplace_spv), "ghost feather" };
++#ifdef F5_LINUX
++    case B::SteadyEncode:
++        return { (const unsigned char*) superior_encode_spv, sizeof(superior_encode_spv), "stabilizer encode", "main" };
++    case B::Steady:
++        return { (const unsigned char*) superior_steady_spv, sizeof(superior_steady_spv), "stabilizer", "main" };
++#endif
+     default:
+         return { nullptr, 0, "" };
+     }
+@@ -304,7 +314,7 @@ VkPipeline DlssNrSuperior_Vk::PipelineOf(Blob blob)
+         const BlobCode code = CodeOf(blob);
+         std::vector<char> bytes(code.data, code.data + code.size);
+ 
+-        if (!CreateComputePipeline(_device, _pipelineLayout, &_blobs[index], bytes) || _blobs[index] == VK_NULL_HANDLE)
++        if (!CreateComputePipeline(_device, _pipelineLayout, &_blobs[index], bytes, code.entry) || _blobs[index] == VK_NULL_HANDLE)
+         {
+             _blobs[index] = VK_NULL_HANDLE;
+             if (!Optional(blob))
+diff --git a/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.h b/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.h
+index e2eaf81b017d2b69d408a71f260cca488c827dfe..5bdb95dd184fb4d4afa6f5dec59f68bc60924d87 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.h
++++ b/OptiScaler/shaders/dlssnr/DlssNrSuperior_Vk.h
+@@ -55,6 +55,10 @@ class DlssNrSuperior_Vk : public Shader_Vk
+         GhostBias,
+         GhostDecodeSeed,
+         GhostRingsInPlace,
++#ifdef F5_LINUX
++        SteadyEncode, // linux/superior_temporal.comp, in the private DLSS's place: the signed edit and its guides,
++        Steady,       // then the edit against its own last one
++#endif
+         Count
+     };
+ 
 diff --git a/OptiScaler/shaders/dlssnr/DlssNr_ExposureCalibrate.h b/OptiScaler/shaders/dlssnr/DlssNr_ExposureCalibrate.h
 index 10eb332d636a8088dadaeff9175d28fd0a864c30..17da97f51c15a8ce834dcd617766e1312d622252 100644
 --- a/OptiScaler/shaders/dlssnr/DlssNr_ExposureCalibrate.h
