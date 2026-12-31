@@ -58,6 +58,7 @@ Preparando o código do PengVIn => Preparing the PengVIn source
 Não foi possível copiar o código do PengVIn. => Could not copy the PengVIn source.
 Aplicando o F5 => Applying F5
 # A mesclagem de três vias precisa dos arquivos originais em que o patch foi feito. => # The three-way merge needs the original files the patch was made on.
+# O patch da versão mais nova e, se não servir, os das anteriores (patch/<versão>/). => # The patch for the newest version and, if it does not fit, those for the earlier ones (patch/<version>/).
 Não foi possível preparar o patch. => Could not prepare the patch.
 Esta versão do PengVIn mudou trechos que o F5 altera, e o patch precisa ser adaptado. O PengVIn oficial e o perfil instalado continuam como estavam. => This PengVIn version changed code that F5 modifies, so the patch has to be adapted. The official PengVIn and any installed profile are unchanged.
 'Aplicando as melhorias de CPU' 'as melhorias de CPU' => 'Applying the CPU improvements' 'the CPU improvements'

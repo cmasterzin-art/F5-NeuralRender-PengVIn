@@ -1,0 +1,47 @@
+#version 460
+// Superior's 64-tap low field for devices with 32 KiB of workgroup memory.
+// Same tile, coordinates, weights and accumulation order as RawLow.hlsl and
+// CacheLow64 in Superior v59, with three scalar arrays to avoid vec3 padding.
+// SPDX-License-Identifier: GPL-3.0-only
+layout(local_size_x = 8, local_size_y = 16) in;
+layout(std140, binding = 0) uniform Parameters {
+    layout(offset = 8) uvec2 field;
+    layout(offset = 68) uint signedResidual;
+};
+layout(binding = 1) uniform sampler2D source;
+layout(binding = 2) uniform sampler2D model;
+layout(binding = 5, rgba16f) uniform writeonly image2D target;
+const uint count = 36u * 68u;
+shared float red[count], green[count], blue[count];
+
+void main() {
+    const uvec2 p = gl_GlobalInvocationID.xy;
+    const ivec2 size = textureSize(model, 0);
+    if (size != textureSize(source, 0)) {
+        if (all(lessThan(p, field))) imageStore(target, ivec2(p), vec4(0., 0., 0., 1.));
+        return;
+    }
+    const vec2 footprint = vec2(size) / vec2(field);
+    const vec2 center = (vec2(gl_WorkGroupID.xy * uvec2(8, 16)) + .5) * footprint;
+    for (uint i = gl_LocalInvocationIndex; i < count; i += 128u) {
+        const vec2 at = center + (vec2(i % 36u, i / 36u) - 3.5) * (.25 * footprint);
+        const vec2 uv = clamp(at, vec2(.5), vec2(size) - .5) / vec2(size);
+        vec3 value = textureLod(model, uv, 0.).rgb;
+        if (signedResidual == 0u) value -= textureLod(source, uv, 0.).rgb;
+        value = mix(value, vec3(0.), isnan(value));
+        value = mix(value, vec3(0.), isinf(value));
+        red[i] = value.r;
+        green[i] = value.g;
+        blue[i] = value.b;
+    }
+    barrier();
+    if (any(greaterThanEqual(p, field))) return;
+    const float weights[8] = float[](7., 11., 15., 17., 17., 15., 11., 7.);
+    vec3 sum = vec3(0.);
+    const uint base = 4u * (gl_LocalInvocationID.y * 36u + gl_LocalInvocationID.x);
+    for (uint y = 0; y < 8; ++y) for (uint x = 0; x < 8; ++x) {
+        const uint i = base + 36u * y + x;
+        sum += vec3(red[i], green[i], blue[i]) * (weights[x] * weights[y]);
+    }
+    imageStore(target, ivec2(p), vec4(sum * .0001, 1.));
+}

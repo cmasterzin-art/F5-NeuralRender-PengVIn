@@ -1,10 +1,11 @@
---- a/linux/src/core/nr_graph.cpp	2026-12-30 16:52:58.837702508 -0300
-+++ b/linux/src/core/nr_graph.cpp	2026-12-30 16:52:59.247781782 -0300
-@@ -46,7 +46,13 @@
+--- a/linux/src/core/nr_graph.cpp
++++ b/linux/src/core/nr_graph.cpp
+@@ -46,7 +46,14 @@
  #include <sstream>
  #include <string>
  #include <functional>
 +#include <exception>
++#include "pipeline_budget.hpp"
  #include <mutex>
 +#include <sys/resource.h>
 +#include <sys/syscall.h>
@@ -14,7 +15,7 @@
  #include <vector>
  
  // The ViT GEMM's wide tile, `NR_MTILE`/`NR_NTILE` in gemm1x1.comp. It is a
-@@ -6346,69 +6352,116 @@
+@@ -6346,69 +6353,127 @@
  }
  
  void NrSession::create_kernels(const std::string& spv_dir, const std::set<std::string>& chain) {
@@ -37,15 +38,22 @@
 -            kern[d.kern].create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle,act.handle},
 +            k.create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle,act.handle},
                                  sizeof(PushFSwin)+sizeof(PushDsProj) + (NR_TCHAIN_TILES && tchain_kern(d.kern) ? 4 : 0));
-         else if (d.kern.rfind("fswinimagepreds32",0)==0)   // binding 5: the noise table (image_input.glsl)
+-        else if (d.kern.rfind("fswinimagepreds32",0)==0)   // binding 5: the noise table (image_input.glsl)
 -            kern[d.kern].create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle,noise_buf.handle},
-+            k.create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle,noise_buf.handle},
-                                 sizeof(PushFSwin)+sizeof(PushPreImage),{&tex_in});
+-                                sizeof(PushFSwin)+sizeof(PushPreImage),{&tex_in});
++        // Build only the F5 entry/exit programs. F5Net::bind shares their pipelines and
++        // substitutes descriptors for the actual record, noise and raw output buffers.
++        else if (d.kern.rfind("fswinimagepreds32",0)==0)
++            k.create(ctx, spv_dir + "/temporal/f5_" + d.kern + ".spv",
++                     {act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle,noise_buf.handle,act.handle},
++                     sizeof(PushFSwin)+sizeof(PushPreImage));
          else if (d.kern=="fswinimagepost32")
 -            kern[d.kern].create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle},
-+            k.create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle},
-                                 sizeof(PushFSwin)+sizeof(PushUps)+sizeof(PushImageTail),
-                                 {&surf0,&surf1,&tex_in});
+-                                sizeof(PushFSwin)+sizeof(PushUps)+sizeof(PushImageTail),
+-                                {&surf0,&surf1,&tex_in});
++            k.create(ctx, spv_dir + "/temporal/f5_fswinimagepost32.spv",
++                     {act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle,act.handle},
++                     sizeof(PushFSwin)+sizeof(PushUps)+sizeof(PushImageTail));
          else if (d.kern.rfind("fswinfusedup",0)==0)
 -            kern[d.kern].create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle},
 +            k.create(ctx,p,{act.handle,act.handle,wgt.handle,wgt.handle,wgt.handle},
@@ -110,40 +118,48 @@
                                  sizeof(PushGemm) + (chain.count(d.kern) ? 16 : 0) +
                                  (NR_TCHAIN_TILES && tchain_kern(d.kern) ? 4 : 0));
 +    };
-+    // With no pipeline cache yet the driver compiles for minutes, one kernel after another. vkCreateComputePipelines
-+    // may run on several threads (the pipeline cache is internally synchronized), so the kernels are shared out,
-+    // the largest first: the longest kernel alone (some 9 s of 60) is the least it can take. Each thread holds up to
-+    // 200 MB while it compiles, so there are no more than the free memory carries; beside a running title they
-+    // work at a low priority. NR_PIPELINE_THREADS: 1 = one after another.
-+    uint32_t threads = std::clamp(std::thread::hardware_concurrency() * 2u / 3u, 1u, 8u);
-+    { std::ifstream info("/proc/meminfo"); std::string key; uint64_t kb = 0;
-+      while (info >> key >> kb) { if (key == "MemAvailable:") { threads = std::min<uint32_t>(threads, uint32_t(std::max<uint64_t>(1, kb / (400u << 10)))); break; } info.ignore(64, '\n'); } }
-+    if (const char* e = std::getenv("NR_PIPELINE_THREADS")) threads = uint32_t(std::clamp(std::atoi(e), 1, 64));
-+    if (ctx.registry_only) threads = 1;   // inside a recording: every pipeline is there already
-+    threads = std::min<uint32_t>(threads, uint32_t(todo.size()));
-+    if (threads > 1)
-+        std::stable_sort(todo.begin(), todo.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-+    std::atomic<size_t> next{0};
-+    std::atomic<bool> stop{false};
-+    std::mutex failed_lock;
++    // A separate heavy queue prevents a second very large kernel from blocking the small jobs.
++    f5build::Budget budget;
++    const unsigned threads = std::min<unsigned>(budget.threads(ctx.registry_only), unsigned(todo.size()));
++    std::stable_sort(todo.begin(), todo.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
++    std::vector<const Disp*> heavy, light;
++    for (const auto& job : todo) {
++        const auto& name = job.second->kern;
++        const bool big = job.first >= (256u << 10) || name.rfind("fswinp", 0) == 0 || name.rfind("attn", 0) == 0;
++        (big ? heavy : light).push_back(job.second);
++    }
++    size_t hi = 0, lo = 0;
 +    std::exception_ptr failed;
-+    const std::map<std::string, std::string>* cfg = nr::g_build_cfg;   // thread_local: the build's own, for each thread
-+    auto work = [&] {
++    const std::map<std::string, std::string>* cfg = nr::g_build_cfg;   // build settings are thread-local
++    auto work = [&](bool background) {
 +        const nr::BuildCfgScope scope(cfg);
-+        if (threads > 1) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10);   // this thread alone
-+        for (size_t i; !stop && (i = next++) < todo.size();) try {
-+            create_one(*todo[i].second);
-+        } catch (...) {
-+            std::lock_guard<std::mutex> guard(failed_lock);
-+            if (!failed) failed = std::current_exception();
-+            stop = true;
++        if (background) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10);
++        std::unique_lock<std::mutex> guard(budget.lock);
++        while (!failed && (hi < heavy.size() || lo < light.size())) {
++            bool big = hi < heavy.size() && budget.admit(true);
++            if (!big && (lo == light.size() || !budget.admit(false))) {
++                budget.changed.wait(guard);
++                continue;
++            }
++            const Disp* job = big ? heavy[hi++] : light[lo++];
++            if (big) budget.busy = true;
++            ++budget.active;
++            guard.unlock();
++            std::exception_ptr error;
++            try { create_one(*job); } catch (...) { error = std::current_exception(); }
++            guard.lock();
++            if (error && !failed) failed = error;
++            if (big) budget.busy = false;
++            --budget.active;
++            budget.changed.notify_all();
 +        }
 +    };
 +    std::vector<std::thread> pool;
++    pool.reserve(threads);
 +    try {
-+        for (uint32_t t = 1; t < threads; ++t) pool.emplace_back(work);
-+    } catch (const std::system_error&) {}   // no more threads to be had: the ones there are do it
-+    work();
++        for (unsigned t = 1; t < threads; ++t) pool.emplace_back(work, true);
++    } catch (const std::system_error&) {}   // the caller can finish the queue on its own
++    work(false);
 +    for (std::thread& t : pool) t.join();
 +    if (failed) {
 +        for (auto it = kern.begin(); it != kern.end();)   // never begun: nothing to destroy

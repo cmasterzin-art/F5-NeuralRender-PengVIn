@@ -22,7 +22,8 @@ struct TitleMotion { void* image = nullptr; float scale[2] {}; };
 void SetTitleMotion(const TitleMotion&);
 struct ModelCounters { unsigned long long evaluated = 0, answers = 0, resets = 0; unsigned features = 0; };
 ModelCounters Counters();
-struct Ground { void* memory = nullptr; uint32_t type = 0; uint64_t from = 0, end = 0; }; // the part of the network's working memory that holds nothing between two runs
+std::string NetworkParts(); // on AMD: where a run's time went since the last call, step by step; or nothing
+struct Ground { void* memory = nullptr; uint32_t type = 0; uint64_t from = 0, near = 0, end = 0; }; // the part of the network's working memory that holds nothing between two runs; the picture its answer goes to ends before `near`
 Ground GroundOf(void* feature); // none on AMD, whose network is built beside the frames
 void RestMemory(void* device, bool now); // once a call: what nothing has used for a while goes back to the driver; `now`: the device is about to go
 }

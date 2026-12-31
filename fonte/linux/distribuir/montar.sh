@@ -17,7 +17,7 @@ cp -- "$F/f5/LICENSE" "$S/licencas/GPL-3.0.txt"; cp -- "$F/linux/model/LICENCAS-
 git -C "$F/upstream/f5" add -N . # os arquivos novos também entram no diff
 git -C "$F/upstream/f5" diff --full-index --binary 48a5c9e > "$S/fonte/f5-linux.patch"
 git -C "$F/upstream/f5/external/RmlUi" diff --full-index --binary HEAD > "$S/fonte/rmlui.patch"
-tar -C "$F/linux" --exclude='./obj*' --exclude='*.pyc' --exclude=__pycache__ --exclude='./host-merge*' --exclude='./distribuir/prova/prova' -cf - . | tar -C "$S/fonte/linux" -xf -
+tar -C "$F/linux" --exclude='./obj*' --exclude='*.pyc' --exclude='*.orig' --exclude=__pycache__ --exclude='./host-merge*' --exclude='./distribuir/prova/prova' -cf - . | tar -C "$S/fonte/linux" -xf -
 python3 -I - "$S/fonte/linux" "$F" <<'P'
 import os, sys
 root, home = sys.argv[1:]
@@ -27,7 +27,7 @@ for d, _, names in os.walk(root):
         if home.encode() in s: open(p, 'wb').write(s.replace(home.encode(), os.path.relpath(os.path.dirname(root), d).encode()))
 P
 cat > "$S/fonte/README.md" <<'T'
-Source of `f5/libf5.so`, for anyone who wants to rebuild it. In a work folder: `linux/` from here; F5 at revision 48a5c9ef, with `f5-linux.patch` applied, in `upstream/f5/`, and `rmlui.patch` applied in its submodule `external/RmlUi/`; `motor/data`, `motor/data-a`, `modelo/CC_SMALL_FP8.bin` and `modelo/CC_SILVER_AARDWOLD.bin` generated from your DLL (see `../rede/gerar.sh`); and `ptxas` from NVIDIA's CUDA in `ferramentas/`. Then run `linux/pacote.sh`. The PengVIn patch is in `../patch/`.
+Source of `f5/libf5.so`, for anyone who wants to rebuild it. In a work folder: `linux/` from here; F5 at revision 48a5c9ef, with `f5-linux.patch` applied, in `upstream/f5/`, and `rmlui.patch` applied in its submodule `external/RmlUi/`; `motor/data`, `motor/data-a`, `modelo/CC_SMALL_FP8.bin` and `modelo/CC_SILVER_AARDWOLD.bin` generated from your DLL (see `../rede/gerar.sh`); DLSSNR-AMD's source in `motor/dlssnr-amd/` (94190508, for RDNA3) and `motor/dlssnr-amd-0.1.2/` (abefa733, for RDNA4), each with PengVIn's `rdna3.patch` (the second without its part for `nr_device_features.hpp`); and `ptxas` from NVIDIA's CUDA in `ferramentas/`. Then run `linux/pacote.sh`. The PengVIn patch is in `../patch/`.
 T
 ! grep -rlaE "$USER|$HOME" "$S" || { echo 'há dados pessoais nos arquivos acima' >&2; exit 1; }
 ! find "$S" \( -name data -o -name data-a -o \( -name plan -o -name plan-a \) -path '*neural*' -o -iname '*.dll' -o -name 'ptxas*' -o -name '*.bin' \) | grep . || { echo 'há arquivos da NVIDIA acima' >&2; exit 1; }

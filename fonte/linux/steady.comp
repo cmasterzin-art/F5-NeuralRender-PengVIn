@@ -1,10 +1,13 @@
 #version 460
 // Stability: the finished picture against its own last one, moved to where it is now. What the surroundings of the pixel in this frame do not
 // allow is taken out of the old picture, so a thing without motion vectors leaves no trail. SPDX-License-Identifier: GPL-3.0-only
+#ifdef SUPERIOR_DETAIL
+#include "superior_motion.glsl"
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D now; layout(binding = 1) uniform sampler2D last; layout(binding = 2) uniform sampler2D motion; layout(binding = 3) uniform sampler2D depth;
 layout(binding = 4, rgba16f) uniform writeonly image2D next;
-layout(push_constant) uniform Push { vec2 scale; float keep; int hdr, inverted, fresh; float white; };
+layout(push_constant) uniform Push { vec2 scale; float keep; int hdr, inverted, fresh; float white, sharp; }; // Only the dedicated Detail variant uses the luminance history.
 vec3 squeeze(vec3 c) { return hdr != 0 ? c / (white + max(c.r, max(c.g, c.b))) : c; } // a bright spark does not outweigh the rest
 vec3 widen(vec3 c) { return hdr != 0 ? c * white / max(1. - max(c.r, max(c.g, c.b)), 1e-4) : c; }
 vec3 to(vec3 c) { return vec3(dot(c, vec3(.25, .5, .25)), .5 * (c.r - c.b), dot(c, vec3(-.25, .5, -.25))); }
@@ -19,19 +22,37 @@ void main() {
   const ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = textureSize(now, 0); if (any(greaterThanEqual(q, size))) return;
   const vec3 mine = at(q, size - 1); vec3 rgb = mine; const vec2 uv = (vec2(q) + .5) / vec2(size);
   if (fresh == 0) {
+#ifdef SUPERIOR_DETAIL
+    // Only this variant binds Superior's jitter-corrected guide and gathered
+    // luminance/age in place of the game's raw motion and depth.
+    const vec2 light = texelFetch(depth, q, 0).rg;
+    const Track surface = trackSurface(motion, q, size, light.r);
+    const vec2 v = surface.offset / vec2(size), there = uv + v;
+    const float slow = surface.valid && light.g > 0. ? 1. - smoothstep(1., 6., length(surface.offset)) : 0.;
+#else
     const ivec2 mv = textureSize(motion, 0), dv = textureSize(depth, 0), g = ivec2(uv * vec2(dv)); ivec2 near = g; float best = texelFetch(depth, g, 0).r;
     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { const ivec2 k = clamp(g + ivec2(x, y), ivec2(0), dv - 1); const float z = texelFetch(depth, k, 0).r; if (inverted != 0 ? z > best : z < best) { best = z; near = k; } }
     const vec2 v = texelFetch(motion, clamp(ivec2((vec2(near) + .5) / vec2(dv) * vec2(mv)), ivec2(0), mv - 1), 0).rg * scale, there = uv + v;
     const float slow = 1. - smoothstep(1., 6., length(v * vec2(size)));
+#endif
     if (slow > 0. && !any(isnan(v)) && !any(isinf(v)) && all(greaterThanEqual(there, vec2(0.))) && all(lessThanEqual(there, vec2(1.)))) {
       vec3 sum = vec3(0.), squares = vec3(0.);
       for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { const vec3 c = at(q + ivec2(x, y), size - 1); sum += c; squares += c * c; }
       const vec3 mean = sum / 9., spread = sqrt(max(squares / 9. - mean * mean, vec3(0.))) * 1.25 + 1.5 / 255.;
       const vec3 before = to(squeeze(max(old(there, vec2(size)), vec3(0.)))), off = (before - mean) / spread; const float out1 = max(abs(off.x), max(abs(off.y), abs(off.z)));
+      const vec2 f = fract(there * vec2(size) - .5), apart = min(16. * f * (1. - f), vec2(1.)); const float between = max(apart.x, apart.y);
       const vec3 held = out1 > 1. ? mean + (before - mean) / out1 : before; // towards the mean, so the hue holds
       // Shimmer shows on what stands still or goes slowly. Beyond that every frame would be read between pixels again and soften the picture (a sixth of
       // its fine detail at 40 pixels a frame), which looks like a trail.
-      rgb = mix(mine, held, keep * slow / (1. + 1.5 * max(out1 - 1., 0.)));
+#ifdef SUPERIOR_DETAIL
+      // Preserve microcontrast on stable moving surfaces. Weak luminance
+      // history gets the same full support as Strong. Zero age vetoes reuse.
+      const float confidence = smoothstep(1.5, 4., light.g);
+      const float support = 1. - .44 * confidence * between * (1. - smoothstep(.015, .055, spread.x));
+      rgb = mix(mine, held, keep * slow * support / (1. + 1.5 * max(out1 - 1., 0.)));
+#else
+      rgb = mix(mine, held, keep * slow * (1. - sharp * between) / (1. + 1.5 * max(out1 - 1., 0.)));
+#endif
     }
   }
   imageStore(next, q, vec4(widen(max(from(rgb), vec3(0.))), 1.));

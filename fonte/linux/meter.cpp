@@ -102,10 +102,11 @@ F5Meter::Call::~Call()
     if (const auto ms = DlssNr::LastGpuTimeVk()) { g_gpu += *ms; ++g_gpuSeen; }
     if (!g_since) g_since = end; const double seconds = (end - g_since) * 1e-9; if (seconds < 30) return;
     const auto c = F5Host::Counters(); const double pictures = double(c.evaluated - g_ran);
-    auto line = std::format("{:.1f} calls/s, {:.1f} network runs/s, {} passes' networks, graphics {:.2f} ms a picture, processor {:.3f} ms a call (longest {:.2f}, {} over 4, longest wait for the menu {:.2f}), F5's own memory {} MB", g_sum.calls / seconds, pictures / seconds, c.features,
+    auto line = std::format("{:.1f} calls/s (the host asks before and after its upscaler), {:.1f} network runs/s, {} passes' networks, graphics {:.2f} ms a picture, processor {:.3f} ms a call (longest {:.2f}, {} over 4, longest wait for the menu {:.2f}), F5's own memory {} MB", g_sum.calls / seconds, pictures / seconds, c.features,
                             g_gpuSeen ? g_gpu / g_gpuSeen : 0.0, g_sum.cpu * 1e-6 / g_sum.calls, g_sum.worst * 1e-6, g_sum.slow, g_sum.held * 1e-6, F5Memory::Bytes() >> 20);
     if (auto& g = g_stages; g.count) { line += std::format(", card: {:.2f} ms ahead of the network, {:.2f} network, {:.2f} composing, {:.2f} stability and effects", g.sum[NetworkFrom] / g.count, g.sum[NetworkTo] / g.count, g.sum[Resolved] / g.count, g.sum[End] / g.count); std::fill(g.sum, g.sum + Stages, 0.0); g.count = 0; }
     if (finished) line += std::format(", {} of {} finished pictures without motion vectors", blind, finished);
     finished = blind = 0; g_sum = {}; g_since = end; g_ran = c.evaluated; g_gpu = 0; g_gpuSeen = 0;
+    if (const auto parts = F5Host::NetworkParts(); !parts.empty()) line += "\nF5-METER network in parts: " + parts;
     try { std::thread(Report, std::move(line)).detach(); } catch (const std::exception&) {}
 }

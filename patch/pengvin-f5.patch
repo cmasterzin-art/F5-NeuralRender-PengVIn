@@ -1,8 +1,8 @@
 diff --git a/apps/pengvin/src/gui/mod.rs b/apps/pengvin/src/gui/mod.rs
-index 694200db0b75994b561d5c27a773ea61eb32062a..0a5e97d70e7a710e3b12e18b8f03fb983b1e6a8c 100644
+index 1e9baafced698a4ce03d583d28e4e8fff76d38d5..122af2e9b93fe85f8fb430ddf925d94f52f40ae2 100644
 --- a/apps/pengvin/src/gui/mod.rs
 +++ b/apps/pengvin/src/gui/mod.rs
-@@ -858,7 +858,7 @@ impl App {
+@@ -979,7 +979,7 @@ impl App {
              self.app().set_steps_installed(0);
              return self.app().set_steps(view::model(Vec::new()));
          };
@@ -43,10 +43,10 @@ index 6b014e4d9594cb06c66c2686f351f5c60be72d3d..5d9c51154726c2f94b09e46907cabbe4
              (settings.driver.gpu, loaded.driver.clone())
          };
 diff --git a/apps/pengvin/src/gui/view.rs b/apps/pengvin/src/gui/view.rs
-index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c71cffd3c2 100644
+index b40adcb0987fa75eb6e1b77e38139656307d308b..3e9c33e6895401415588f9f9b502ed4d4a9fceb0 100644
 --- a/apps/pengvin/src/gui/view.rs
 +++ b/apps/pengvin/src/gui/view.rs
-@@ -46,6 +46,8 @@ pub struct Loaded {
+@@ -47,6 +47,8 @@ pub struct Loaded {
      pub resettable: BTreeSet<String>,
      pub plan: Result<Vec<Note>, Vec<Failure>>,
      pub driver: Driver,
@@ -55,7 +55,7 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c7
      pub neural_candidate: bool,
      pub neural_installed: bool,
      pub native_dlss: bool,
-@@ -104,7 +106,11 @@ impl Snapshot {
+@@ -116,7 +118,11 @@ impl Snapshot {
              let resettable = resettable(&resolved, &values, &graphics);
              let inherited_monitor = values.inherited.iter().find(|entry| entry.key == "display.monitor")
                  .and_then(|entry| entry.value.as_ref()?.as_str()).map(str::to_owned);
@@ -68,7 +68,7 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c7
              let files = driver.dlss_files(&resolved.settings, &gpus);
              let regeneration = driver.supports_ray_regeneration(&resolved.settings, &gpus);
              let reconstruction = (regeneration || driver.family == settings::Family::Nvidia)
-@@ -135,8 +141,9 @@ impl Snapshot {
+@@ -144,8 +150,9 @@ impl Snapshot {
              let neural = driver.neural_gpu(&resolved.settings, &gpus);
              let preview = preview::stage(&resolved.settings, &driver, &gpus, install::stable_release());
              Loaded {
@@ -78,9 +78,9 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c7
 +                neural_candidate: f5 || neural.is_some(),
 +                neural_installed: f5 || pengvin_gpu::vk::dlssnr::installed(&resolved.settings.paths.dlssnr(), neural.is_some_and(driver::rdna3)),
                  native_dlss: files.native,
-                 now,
-                 preview,
-@@ -270,12 +277,13 @@ pub(super) fn neural_rendering_issue(supported: bool, installed: bool) -> Option
+                 installs: [shared::UPSCALER, shared::FRAME_GENERATION].map(|key| (key, installs(key, &resolved.settings, &files))),
+                 no_dlss: (resolved.settings.display.upscaler == Upscaler::Dlss
+@@ -313,11 +320,12 @@ pub(super) fn neural_rendering_issue(supported: bool, installed: bool) -> Option
      })
  }
  
@@ -88,16 +88,15 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c7
 +fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_linux::drm::ConnectorInfo], f5: bool) -> Vec<Entry> {
      use crate::settings::{FrameGeneration, NeuralLayers, NeuralModel};
      let display = &resolved.settings.display;
-     let fsr_path = resolved.settings.paths.fsr4();
      let neural = pengvin_gpu::vk::dlssnr::inspect(&resolved.settings.paths.dlssnr());
      let adjustable = display.neural_rendering && neural.as_ref().is_some_and(|install| install.adjustable);
 +    entries.retain(|entry| !(f5 && entry.key.starts_with("display.neural_")));
      let neural_model = neural.as_ref().map(|install| display.neural_model.running(install.models));
      let fsr_gen = display.frame_generation == FrameGeneration::Fsr;
      let mfg = fsr_gen && display.frame_generation_frames.get() >= 3;
-@@ -348,6 +356,9 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
+@@ -391,6 +399,9 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
                  }
-                 entry.shape = Shape::Choice { options, open: true };
+                 entry.shape = Shape::Choice { options, open: false };
              }
 +            shared::NEURAL_RENDERING if f5 => {
 +                entry.help = en("Loads F5. Press Insert in the title for its menu.");
@@ -106,10 +105,10 @@ index b0197b91ad7287d0ae6f6e3141cadc94ea5d5f7c..e3cdc1f49d5010a406e4fb07f9d796c7
                  entry.help = en("Update DLSSNR-AMD in Graphics Components to unlock tuning.");
              }
 diff --git a/apps/pengvin/src/pengvin_menu/gpu_caps.rs b/apps/pengvin/src/pengvin_menu/gpu_caps.rs
-index 9e2787ecf01120ed526ccad8532d47210d3f8299..f1bd208013cebaf6e84668e0955fe19f51986e0a 100644
+index 5fef0020e8b1eb3267a94a7e40352baf7892437e..3d4012b44d21cde183735a6565fbf5a45ce2d304 100644
 --- a/apps/pengvin/src/pengvin_menu/gpu_caps.rs
 +++ b/apps/pengvin/src/pengvin_menu/gpu_caps.rs
-@@ -49,7 +49,8 @@ pub(super) fn neural_gpu() -> bool {
+@@ -50,7 +50,8 @@ pub(super) fn neural_gpu() -> bool {
      use pengvin_gpu::vk::{VkContext, host::driver_runs_neural_reconstruction};
      VkContext::global().is_ok_and(|ctx| {
          let card = &ctx.host().card;
@@ -119,7 +118,7 @@ index 9e2787ecf01120ed526ccad8532d47210d3f8299..f1bd208013cebaf6e84668e0955fe19f
      })
  }
  
-@@ -58,9 +59,9 @@ pub(super) fn neural_issue() -> Option<super::shared::NeuralIssue> {
+@@ -59,9 +60,9 @@ pub(super) fn neural_issue() -> Option<super::shared::NeuralIssue> {
      let ctx = VkContext::global().ok();
      let installed = ctx.is_some_and(|ctx| {
          let card = &ctx.host().card;
@@ -132,10 +131,10 @@ index 9e2787ecf01120ed526ccad8532d47210d3f8299..f1bd208013cebaf6e84668e0955fe19f
  }
  
 diff --git a/apps/pengvin/src/pengvin_menu/page/tabs.rs b/apps/pengvin/src/pengvin_menu/page/tabs.rs
-index ebc8c529beeed0016cf2909763f462e9583eb199..66e5c689721fe7d7ff0b81742cadf311e13784ef 100644
+index d8662ec884a6e5e309f31f769221fb40e87de96e..2da54ce224b9d5f7ed113537f3cdd21c5d7e8457 100644
 --- a/apps/pengvin/src/pengvin_menu/page/tabs.rs
 +++ b/apps/pengvin/src/pengvin_menu/page/tabs.rs
-@@ -667,7 +667,7 @@ unsafe fn push_layout(base: usize, items: usize, group: &str) {
+@@ -716,7 +716,7 @@ unsafe fn push_layout(base: usize, items: usize, group: &str) {
          if keys.is_empty() {
              continue;
          }
@@ -145,10 +144,10 @@ index ebc8c529beeed0016cf2909763f462e9583eb199..66e5c689721fe7d7ff0b81742cadf311
          }
          let section = unsafe { open_section(base, items, H_SECTION + index as u32, order) };
 diff --git a/apps/pengvin/src/settings.rs b/apps/pengvin/src/settings.rs
-index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5f026c8ec 100644
+index 62b991e16e09c95aa6bf8aeff00cd2ba0f4c5e04..d514d7a3f222f5d8c625a4194241cdb366009250 100644
 --- a/apps/pengvin/src/settings.rs
 +++ b/apps/pengvin/src/settings.rs
-@@ -3084,7 +3084,7 @@ pub(crate) fn switched(settings: &Settings, driver: &crate::run::driver::Driver,
+@@ -3239,7 +3239,7 @@ pub(crate) fn switched(settings: &Settings, driver: &crate::run::driver::Driver,
  }
  
  pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool) {
@@ -157,7 +156,7 @@ index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5
      let output = match s.display.output {
          Some(Output::Size(w, h)) => Some((w, h)),
          _ => None,
-@@ -3106,6 +3106,9 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
+@@ -3261,6 +3261,9 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
      });
      let gpus = crate::run::driver::gpus();
      let driver = crate::run::driver::Driver::choose(&s, &gpus);
@@ -167,7 +166,7 @@ index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5
      let dlss = (s.display.upscaler == Upscaler::Dlss || s.live_upscaling()).then(|| driver.dlss_files(&s, &gpus));
      let gpu = gpu_settings(&s, decided, &driver, dlss.as_ref());
      let (mut runtime, title, fly) = session_settings(&s);
-@@ -3129,6 +3132,11 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
+@@ -3284,6 +3287,11 @@ pub fn install_title(settings: &Settings, decided: &Decided, measurement: bool)
          s.display.neural_layers as i32,
          s.display.neural_controls(),
      );
@@ -180,10 +179,10 @@ index 7b54c351a3f1032d76e2d3a9526720989ca09693..e275531a4111fe18d5325630df4b03c5
          skip_bink: s.title.skip_bink,
          add_ons: s.title.add_ons,
 diff --git a/crates/pengvin-gpu/src/external.rs b/crates/pengvin-gpu/src/external.rs
-index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b3069592237933 100644
+index 30c2153d698f331cdd04b62c9cac003af3618546..266a0215e42634908c874d399f1b9799d6376742 100644
 --- a/crates/pengvin-gpu/src/external.rs
 +++ b/crates/pengvin-gpu/src/external.rs
-@@ -18,6 +18,7 @@ pub mod every;
+@@ -19,6 +19,7 @@ pub mod every;
  pub mod fog;
  mod fog_lay;
  mod look;
@@ -191,7 +190,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b30695
  pub(crate) use fog_lay::lay as lay_fog;
  pub mod dlss;
  pub mod raw;
-@@ -303,6 +304,7 @@ pub fn upscale(
+@@ -306,6 +307,7 @@ pub fn upscale(
      [color, depth, motion, output]: [*const c_void; 4],
      [exposure, reactive, transparency]: [*const c_void; 3],
      provider: crate::upscaler::Provider,
@@ -199,7 +198,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b30695
      run: impl FnOnce(&Upscale) -> bool,
      after: impl FnOnce(&Upscale),
  ) -> Result<bool, String> {
-@@ -367,14 +369,25 @@ pub fn upscale(
+@@ -370,14 +372,25 @@ pub fn upscale(
      let reactive = optional(reactive, "reactive mask", &mask)?.map(|(_, image)| image);
      let transparency = optional(transparency, "transparency and composition mask", &mask)?.map(|(_, image)| image);
      let (out_va, out_img, destination) = texture(output).map_err(|e| format!("output: {e}"))?;
@@ -228,7 +227,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b30695
          VK_E5B9G9R9_UFLOAT if !pack => (out_img, FFX_R9G9B9E5_SHAREDEXP, VK_NULL_HANDLE),
          _ => {
              let h = own_image(out_img.width, out_img.height, DXGI_R16G16B16A16_FLOAT, "the intermediate upscaler output")
-@@ -383,14 +396,13 @@ pub fn upscale(
+@@ -386,6 +399,7 @@ pub fn upscale(
                  let packed = e5b9::Packed::new(&destination).map_err(|e| format!("output: {e}"))?;
                  conversion = Some((h.clone(), packed));
              }
@@ -236,15 +235,16 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b30695
              (handle(&h), FFX_R16G16B16A16_FLOAT, h.typed_storage_view().unwrap_or(VK_NULL_HANDLE))
          }
      };
-     let output = image(&written, ffx, FFX_USAGE_UAV);
-     let fsr4 = provider == crate::upscaler::Provider::Fsr4;
-     let lights = steady::Lights::of(&color_source, exposure_source.as_ref(), fsr4);
+@@ -396,8 +410,6 @@ pub fn upscale(
+         crate::upscaler::Provider::Fsr4 | crate::upscaler::Provider::ApexNr
+     );
+     let lights = steady::Lights::of(&color_source, exposure_source.as_ref(), sanitize_inputs);
 -    let list = list.cast::<crate::object::Object>() as This;
 -    let graphics = list::on_graphics_queue(list);
      list::record_foreign(list, *b"UPSC", provider as u32, |cmd| {
          let (color_source, color, color_repaired) = match lights {
              Some(lights) => {
-@@ -416,12 +428,25 @@ pub fn upscale(
+@@ -424,12 +436,25 @@ pub fn upscale(
          };
          let hooked = run_pre_upscale_hooks(&args);
          // Captures and frame generation still take the title's own.
@@ -256,7 +256,7 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b30695
 +                None
 +            })
 +        });
-         if fsr4 {
+         if sanitize_inputs {
 -            sanitize::record(&mut args, graphics, color_repaired && !hooked);
 +            let repaired = color_repaired && !hooked && args.color.image == color.image;
 +            sanitize::record(&mut args, graphics, repaired);
@@ -274,10 +274,10 @@ index bd2f2a4325585e9e3624b40f79879e278d3ed8ad..ee1832cb990b7b81cfc4f262c4b30695
              if let Some((source, packed)) = &conversion {
                  e5b9::record(cmd, source, packed)?;
 diff --git a/crates/pengvin-gpu/src/external/dlss.rs b/crates/pengvin-gpu/src/external/dlss.rs
-index d8f521d22b0792baad5277eb2ca9a04b0a2d8ba0..89f0dc10393356b4cf38f0483ab6ae7bfb75f296 100644
+index 6eb456d55df5ac78e11ca488784348d4b1d63b5b..1a778c78af6109094e1edee338cc92f80f6013fb 100644
 --- a/crates/pengvin-gpu/src/external/dlss.rs
 +++ b/crates/pengvin-gpu/src/external/dlss.rs
-@@ -386,6 +386,11 @@ impl Drop for Engine {
+@@ -392,6 +392,11 @@ impl Drop for Engine {
      }
  }
  
@@ -289,7 +289,7 @@ index d8f521d22b0792baad5277eb2ca9a04b0a2d8ba0..89f0dc10393356b4cf38f0483ab6ae7b
  /// The title's values of one upscaling that the engine takes.
  #[derive(Clone, Copy, Debug)]
  pub struct Frame {
-@@ -460,6 +465,11 @@ impl Upscaler {
+@@ -473,6 +478,11 @@ impl Upscaler {
          })
      }
  
@@ -597,18 +597,18 @@ index 0000000000000000000000000000000000000000..49210f7943d73918ad375a4c863e3003
 +    Ok(picture)
 +}
 diff --git a/crates/pengvin-hle/src/modules/fidelityfx.rs b/crates/pengvin-hle/src/modules/fidelityfx.rs
-index 2564a90a04db798e6c89754e79e03d4875aa8344..b2ae9fddfca320f558cd0f9074d26e5d44916879 100644
+index 8c0280879dcfe601d5ea5b4b2969d4278158221d..25baa768f006ad67264712fe148a0f339a5c2f5f 100644
 --- a/crates/pengvin-hle/src/modules/fidelityfx.rs
 +++ b/crates/pengvin-hle/src/modules/fidelityfx.rs
-@@ -1126,6 +1126,7 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
+@@ -1195,6 +1195,7 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
          [r(0), r(1), r(2), r(6)],
          [r(3), r(4), r(5)],
-         if dlss.is_some() { pengvin_gpu::upscaler::Provider::Dlss } else { fsr },
+         active_provider,
 +        dlss.as_ref().is_none_or(|upscaler| !upscaler.calls_f5()).then_some(&frame),
          |u| {
-             if let Some(upscaler) = dlss.as_mut() {
+             if let Some(upscaler) = apex.as_mut() {
                  match upscaler.record(u, &frame) {
-@@ -1228,7 +1229,8 @@ fn prepare_generation(
+@@ -1316,7 +1317,8 @@ fn prepare_generation(
      depth: &pengvin_gpu::external::Image,
      motion: &pengvin_gpu::external::Image,
  ) {
@@ -619,19 +619,19 @@ index 2564a90a04db798e6c89754e79e03d4875aa8344..b2ae9fddfca320f558cd0f9074d26e5d
          return;
      }
 diff --git a/crates/pengvin-vk/src/vk/context.rs b/crates/pengvin-vk/src/vk/context.rs
-index c971fe1b4bda76170f46536137b34c27ccba9dc6..367942901cc4845c43584e34863979311d6e0e38 100644
+index 9d5885570090310b3a76e387836535e566f80534..33a9b57910caeba8afbff5d8304f633c8a7b6d4d 100644
 --- a/crates/pengvin-vk/src/vk/context.rs
 +++ b/crates/pengvin-vk/src/vk/context.rs
-@@ -145,6 +145,8 @@ pub struct VkExtensions {
-     /// FP8 matrices the driver lowers to FP16: enough for frame generation, too slow for everything else.
+@@ -146,6 +146,8 @@ pub struct VkExtensions {
      pub fp8_emulated: bool,
+     pub apex_float8: bool,
      pub dlssnr: bool,
 +    /// F5 has what its neural provider needs.
 +    pub f5: bool,
      pub pipeline_binary: bool,
      pub fsr_int8_matrix: bool,
      pub dlss_dot2: bool,
-@@ -1804,6 +1806,9 @@ impl VkContext {
+@@ -1837,6 +1839,9 @@ impl VkContext {
              exts.xefg = Some([props.vendor_id, props.device_id]);
          }
  
@@ -639,9 +639,9 @@ index c971fe1b4bda76170f46536137b34c27ccba9dc6..367942901cc4845c43584e3486397931
 +            && super::dlssg::EXTENSIONS.iter().all(|name| avail_dev_exts.contains_key(name.to_str().unwrap_or_default()));
 +        exts.f5 = f5 || super::f5::amd() && exts.dlssnr;
          let base_device_count = enabled_dev_exts.len();
-         let ngx = ngx.filter(|sr| sr.driver_id() == driver_id)
-             .and_then(|sr| sr.device(instance, physical_device, (&device_name, &device_id.device_uuid), &avail_dev_exts, &enabled_dev_exts));
-@@ -1877,6 +1882,13 @@ impl VkContext {
+         if ngx.as_ref().is_some_and(|sr| sr.driver_id() != driver_id) {
+             tracing::warn!(driver_name, "Native DLSS unavailable: its files were prepared for another driver");
+@@ -1914,6 +1919,13 @@ impl VkContext {
              enabled_dev_exts.extend(
                  attempt.names.iter().filter(|&&name| !exts.image_numbers || name != IMAGE_NUMBERS).map(|name| name.as_ptr()),
              );
@@ -655,7 +655,7 @@ index c971fe1b4bda76170f46536137b34c27ccba9dc6..367942901cc4845c43584e3486397931
              dev_info.enabledExtensionCount = enabled_dev_exts.len() as u32;
              dev_info.ppEnabledExtensionNames = enabled_dev_exts.as_ptr();
              let mut device = 0;
-@@ -3156,6 +3168,7 @@ impl Drop for VkContext {
+@@ -3196,6 +3208,7 @@ impl Drop for VkContext {
              if pengvin_probe::ON {
                  super::probe::release(self.device);
              }
@@ -680,7 +680,7 @@ index 0ba38f3c82dd495285441cd06285e983a5feb336..bb8713234a8a8bba10c178778fcc1cef
              &properties.properties,
              driver.driver_id.as_raw() as u32,
 diff --git a/crates/pengvin-vk/src/vk/dlssg.rs b/crates/pengvin-vk/src/vk/dlssg.rs
-index 037015dc4354f44ecba26d141f51a2be0aac42fe..cfd89cb6dae1b491d24427f8736258ff2563a218 100644
+index ecf27fe916f92501c55a7fa97c5f9b217a3ebafe..d143110a33281bc40e5378097f6a4a4fd853e71a 100644
 --- a/crates/pengvin-vk/src/vk/dlssg.rs
 +++ b/crates/pengvin-vk/src/vk/dlssg.rs
 @@ -1234,8 +1234,8 @@ pub fn prepare(
@@ -1496,7 +1496,7 @@ index 40222428acfe8c3ba51d0e039f871e84ae92cd89..78112e38da08d5d334cf029b592dfdc5
  pub mod ffi;
  pub mod frame_pacer;
 diff --git a/crates/pengvin-vk/src/vk/swapchain.rs b/crates/pengvin-vk/src/vk/swapchain.rs
-index d54fadb082e3023d5d8a0ed99431ce171b66774b..2a0815b5e084cbe9745910144030e0a7fa52e4f2 100644
+index 958ebdeeef20bccb24d9b34c2e1a0e713a886239..881f64d5018a269f50c357cb4a4e9c7a6a401581 100644
 --- a/crates/pengvin-vk/src/vk/swapchain.rs
 +++ b/crates/pengvin-vk/src/vk/swapchain.rs
 @@ -309,7 +309,7 @@ struct FrameSlot {

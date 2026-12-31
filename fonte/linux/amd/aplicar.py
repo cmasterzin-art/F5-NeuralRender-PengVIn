@@ -9,9 +9,10 @@ def swap(p, pairs):
     p.write_text(t)
 for a in ('windows/shaders/rdna3', 'linux/shaders/rdna4'):
     S = R / a; M = '#ifdef NR_TEMPORAL_HISTORY'; W = '#if defined(NR_TEMPORAL_HISTORY) || defined(NR_F5_RAW)'
-    swap(S / 'include/fswin_body.glsl', [(M, W, 2)])
+    new = 'nr_prepare_features(out' in (S / 'include/image_input.glsl').read_text()   # 0.1.2's shaders
+    swap(S / 'include/fswin_body.glsl', [(M, W, 4 if new else 2)])
     p = S / 'fswin_t.comp'; t = p.read_text(); i = t.index('nr_io_o[p] = nr_io_lo ? nr_ev : nr_od;'); j = t.index('    const vec2 uv=(vec2(pixel)+0.5)/vec2(textureSize(nr_src,0));')
-    mid = t[i:j]; assert mid.count(M) == 4, mid.count(M)
+    mid = t[i:j]; assert mid.count(M) == (5 if new else 4), mid.count(M)
     mid = mid.replace(M, W).replace('    const ivec2 extent=imageSize(nr_out0);', '#ifdef NR_F5_RAW\n    const ivec2 extent=ivec2(floatBitsToUint(pc.image_intensity)&0xFFFFu,floatBitsToUint(pc.image_intensity)>>16);\n#else\n    const ivec2 extent=imageSize(nr_out0);\n#endif')
     t = t[:i] + mid + '''#ifdef NR_F5_RAW
     // F5: the network's own four numbers for the pixel, binary16; its blend, Intensity and Style are F5's frame.comp
@@ -22,7 +23,8 @@ for a in ('windows/shaders/rdna3', 'linux/shaders/rdna4'):
     k = t.index('#ifdef NR_TEMPORAL_HISTORY', t.index('#error NR_FUSED_IMAGE_OUTPUT requires fused post blend')); t = t[:k] + '#ifdef NR_F5_RAW\nlayout(set=0,binding=5,std430) writeonly buffer NrF5Raw { uint nr_f5_raw[]; };\n#elif defined(NR_TEMPORAL_HISTORY)' + t[k + len(M):]
     p.write_text(t)
     q = S / 'include/image_input.glsl'
-    swap(q, [('#ifdef NR_EXTERNAL_CONTROL_MASK\n#define NR_MASK_BINDING 6', '''#ifdef NR_F5_RECORD
+    # 0.1.2 has the features twice: the optimized networks' pre block (NR_SILVER_PRE) keeps a copy of its own in fswin_t.comp
+    for q, end in [(q, '    // Each lane keeps its own half' if new else '    // One feature calculation per pixel. Only the 16')] + ([(p, '    // One feature calculation per pixel. Only the 16')] if new else []): swap(q, [('#ifdef NR_EXTERNAL_CONTROL_MASK\n#define NR_MASK_BINDING 6', '''#ifdef NR_F5_RECORD
 // F5 (linux/model/frame.comp) brings the features itself: 8 binary16 a pixel of the whole working raster - the picture, the last
 // answer where it is now, and in the top byte of the last word how much of the pixel is skin - and noise, 4 binary16 a pixel.
 layout(set=0,binding=6,std430) readonly buffer NrF5Record { uint nr_f5_record[]; };
@@ -44,7 +46,7 @@ layout(set=0,binding=6,std430) readonly buffer NrF5Record { uint nr_f5_record[];
     }
 #else
     const uint sw=pc.image_source_W!=0u?''', 1),
-      ('    // One feature calculation per pixel. Only the 16', '#endif   // NR_F5_RECORD\n    // One feature calculation per pixel. Only the 16', 1)])
+      (end, '#endif   // NR_F5_RECORD\n' + end, 1)])
     j = json.loads((S / 'pipelines.json').read_text()); pre = sorted(k for k in j['pipelines'] if k.startswith('fswinimagepreds32'))
     for k in pre: j['variants']['f5_' + k] = {'base': k, 'add': ['NR_F5_RECORD=1']}
     j['variants']['f5_fswinimagepost32'] = {'base': 'fswinimagepost32', 'add': ['NR_F5_RAW=1']}; (S / 'pipelines.json').write_text(json.dumps(j, indent=1) + '\n')
@@ -75,3 +77,29 @@ swap(C / 'nr_graph.cpp', [
         return g_f5_rest && (low(a) || low(b));
     }
 """, 1)])
+
+# F5Net::record supplies both edges and composition. Skip the original adapter,
+# grading, blit and temporal pipelines, keeping the graph and queue hand-off.
+runtime = C / 'nr_runtime.cpp'
+t = runtime.read_text()
+start = t.index('    const auto adapters = std::filesystem::canonical(')
+end = t.index('    timer.mark("adapters");', start)
+runtime.write_text(t[:start] + t[end:])
+
+# The installed shader directories are symlinks to files named by content. The
+# registry can share a pipeline across presets when bindings and device agree.
+# Keep a distinct descriptor set for each caller. Never rewrite an INT4 pipeline:
+# the GFX11 shader performs signed expansion itself and GFX12 0.1.2 uses FP8.
+swap(C / 'nrvk.hpp', [
+    ('#include <fstream>\n', '#include <fstream>\n#include <filesystem>\n#include <unistd.h>\n', 1),
+    (' + "|" + spirv_path + "|" +', ' + "|" + std::filesystem::canonical(nr::u8::path(spirv_path)).string() + "|" +', 1),
+    ("for (const auto& b : lb) key += char('0' + int(b.descriptorType));",
+     'for (const auto& b : lb) key += std::to_string(b.binding) + ":" + std::to_string(int(b.descriptorType)) + ",";', 1),
+    ('if (iu4) {', 'if (iu4 && !NR_ARCH_RDNA3) {', 1),
+    ('const std::string tmp = pipeline_cache_path + ".tmp";',
+     'const std::string tmp = pipeline_cache_path + ".tmp." + std::to_string(getpid());', 1),
+    ('            f.write(blob.data(), std::streamsize(bytes));\n            if (!f) return 0;',
+     '            f.write(blob.data(), std::streamsize(bytes));\n            f.close();\n'
+     '            if (!f) { nr::u8::remove(tmp); return 0; }', 1),
+    ('        nr::u8::remove(pipeline_cache_path);\n', '', 1),
+])

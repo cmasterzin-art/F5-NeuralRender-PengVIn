@@ -177,12 +177,20 @@ preparar_fonte() { # $1 = com|sem (with|without) the patch
   } >>"$log" 2>&1 || falha 'Could not copy the PengVIn source.'
   [[ $1 == com ]] || return 0
   passo 'Applying F5'
-  # The three-way merge needs the original files the patch was made on.
-  git -C "$S" hash-object -w --no-filters -- "$F"/patch/base/* >>"$log" 2>&1 || falha 'Could not prepare the patch.'
-  if ! git -C "$S" apply --3way "$F/patch/pengvin-f5.patch" >>"$log" 2>&1; then
-    local quais
-    quais=$(git -C "$S" diff --name-only --diff-filter=U)
-    [[ -n $quais ]] || quais=$(grep '^error:' "$log" | tail -5)
+  # The patch for the newest version and, if it does not fit, those for the earlier ones (patch/<version>/).
+  local pasta quais='' serve=false
+  for pasta in "$F/patch" "$F"/patch/*/; do
+    [[ -f $pasta/pengvin-f5.patch && -d $pasta/base ]] || continue
+    # The three-way merge needs the original files the patch was made on.
+    git -C "$S" hash-object -w --no-filters -- "$pasta"/base/* >>"$log" 2>&1 || falha 'Could not prepare the patch.'
+    if git -C "$S" apply --3way "$pasta/pengvin-f5.patch" >>"$log" 2>&1; then serve=true; break; fi
+    if [[ -z $quais ]]; then
+      quais=$(git -C "$S" diff --name-only --diff-filter=U)
+      [[ -n $quais ]] || quais=$(grep '^error:' "$log" | tail -5)
+    fi
+    git -C "$S" reset -q --hard "$rev" >>"$log" 2>&1 && git -C "$S" clean -fdq >>"$log" 2>&1 || falha 'Could not undo a patch that does not fit this version.'
+  done
+  if ! $serve; then
     falha "This PengVIn version changed code that F5 modifies, so the patch has to be adapted. The official PengVIn and any installed profile are unchanged."$'\n\n'"$quais"
   fi
   opcional pengvin-cpu.patch 'Applying the CPU improvements' 'the CPU improvements' || true

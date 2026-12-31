@@ -25,9 +25,9 @@ struct Planner {
   Size valid, field, lv[7];
   std::vector<Step> steps; std::vector<uint32_t> tables; std::vector<Blob> blobs;
   uint64_t work = 0; unsigned weights = 0;
-  uint64_t record = 0, scene = 0; // frame.comp's record of the field (4 words a pixel) and the picture on its way in and out (2 words a pixel); the scene lies first and holds nothing while the network runs
-  uint64_t next = 0;              // 2 words a pixel: what frame.comp's steps before the network hand each other, then the pass's new answer
-  uint64_t noise = 0;             // 2 words a pixel of the field, made on the card before every run: the first block alone reads it
+  uint64_t record = 0, scene = 0; // frame.comp's record of the field (4 words a pixel) and, 2 words a pixel, what its steps before the network hand each other, then the pass's new answer;
+  uint64_t next = 0;              // the same place. It lies first, with the marks behind it, and holds nothing while the network runs; the pictures themselves are read and written where they are
+  uint64_t noise = 0;             // 2 words a pixel of the field, made on the card before every run (on AMD it stays): the first block alone reads it
   uint64_t vit = 0, vitWords = 0; // what the blocks at the bottom of the network leave: it changes slowest, and may serve two frames
   uint64_t skin = 0; unsigned skinOrder = 0; int cols = 0, rows = 0; // the numbers the skin mask is read from (those of the last block of 256 channels, 256 a token of 16x16 pixels), where each tile of 4x4 tokens lies
 
@@ -45,7 +45,7 @@ struct Planner {
   // F5's AMD network (linux/amd) lays its own tensors out: only what frame.comp works on is planned here.
   Planner(int w, int h, int fieldW, int fieldH, int tokensW, int tokensH) : valid{w, h}, field{fieldW, fieldH}, net(Net::small) {
     auto region = [&](uint64_t n) { const uint64_t at = work; work += (n + 255) & ~255ull; return at; };
-    scene = region(uint64_t(w) * h * 2 + marks()); record = region(uint64_t(field.w) * field.h * 4); noise = next = region(uint64_t(field.w) * field.h * 2); cols = tokensW; rows = tokensH;
+    scene = region(uint64_t(w) * h * 2 + marks()); next = scene /* the answer takes the place of the numbers it is made from, pixel by pixel */; record = region(uint64_t(field.w) * field.h * 4); noise = region(uint64_t(field.w) * field.h * 2); cols = tokensW; rows = tokensH;
   }
 
   uint64_t marks() const { return uint64_t(valid.w / 8 + 1) * (valid.h / 8 + 1); } // frame.comp, mark()
@@ -98,7 +98,7 @@ private:
       if (steps[i].block == 0) first = i + 1; if (net.blocks[steps[i].block].kind == Net::Vit) bottom = std::min(bottom, i + 1);
     }
     use(vit, bottom); // brought back there when the bottom rests
-    of(record).lives = {{0, end}}; of(scene).lives = {{0, 0}, {end, end}}; of(next).lives = {{0, 0}, {last, end}}; of(noise).lives = {{0, first}};
+    of(record).lives = {{0, end}}; of(scene).lives = {{0, 0}, {last, end}}; of(noise).lives = {{0, first}};
     auto meet = [](const Tensor &a, const Tensor &b) { for (auto &x : a.lives) for (auto &y : b.lives) if (x.first <= y.second && y.first <= x.second) return true; return false; };
     auto lay = [&](auto &&ahead) { // each at the lowest place that is free for as long as it lives
       std::vector<size_t> order; for (size_t i = 0; i < tensors.size(); ++i) if (!tensors[i].lives.empty()) order.push_back(i);
@@ -145,7 +145,7 @@ private:
     for (int b = 0; b < count; ++b) { // the decoder's first tokens go straight into the windows of the block after it
       const auto &B = net.blocks[b], &S = kind(b) == Net::Decoder ? net.blocks[b + 1] : B; od[b] = kind(b) == Net::Vit ? flat[6] : Order(lv[B.level], {S.sx, S.sy}, true);
     }
-    record = tensor(uint64_t(field.w) * field.h * 4); scene = tensor(uint64_t(valid.w) * valid.h * 2 + marks()); next = tensor(uint64_t(valid.w) * valid.h * 2); noise = tensor(uint64_t(field.w) * field.h * 2);
+    record = tensor(uint64_t(field.w) * field.h * 4); scene = next = tensor(uint64_t(valid.w) * valid.h * 2 + marks()); noise = tensor(uint64_t(field.w) * field.h * 2);
 
     std::vector<uint64_t> skipAt(count); uint64_t cur = 0; const Order *x = nullptr;
     auto name = [](auto... v) { std::string s; ((s += [](auto k) { if constexpr (std::is_same_v<decltype(k), int>) return std::to_string(k); else return std::string(k); }(v)), ...); return s; };

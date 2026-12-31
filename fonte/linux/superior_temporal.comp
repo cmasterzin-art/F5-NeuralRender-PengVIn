@@ -28,31 +28,92 @@ vec4 old(vec2 at) { // a cubic in five taps, a little sharper than Catmull-Rom: 
   const vec2 a = (c - 1.) / full, m = (c + w2 / wc) / full, b = (c + 2.) / full; const float l = w0.x * wc.y, u = w0.y * wc.x, k = wc.x * wc.y, r = w3.x * wc.y, d = w3.y * wc.x;
   return (l * textureLod(last, vec2(a.x, m.y), 0.) + u * textureLod(last, vec2(m.x, a.y), 0.) + k * textureLod(last, m, 0.) + r * textureLod(last, vec2(b.x, m.y), 0.) + d * textureLod(last, vec2(m.x, b.y), 0.)) / (l + u + k + r + d);
 }
-float apart(float z, float low, float high, float slack) { return 1. - smoothstep(.08, .2, max(max(low - z, z - high) - slack, 0.) / max(max(z, high), 1e-6)); } // 1: the same surface
+// z is nearness in either depth convention. Never let the far side of a thin
+// object count as its slope. A missing depth is always a different surface.
+float surface(float z, float center, float slack) {
+  return z < 0. ? 0. : 1. - smoothstep(.055, .16, (abs(z - center) - slack) / max(max(z, center), 1e-6));
+}
 void main() {
   const ivec2 p = ivec2(gl_GlobalInvocationID.xy), top = ivec2(size) - 1; if (any(greaterThan(p, top))) return;
   const vec3 mine = texelFetch(edit, p, 0).rgb; const vec4 here = texelFetch(guide, p, 0); const vec2 at = vec2(p) + .5 + here.xy;
   if (fresh != 0 || here.z < 0. || any(lessThan(at, vec2(0.))) || any(greaterThan(at, vec2(size)))) { imageStore(next, p, vec4(mine, here.w)); imageStore(age, p, vec4(1.)); return; }
-  vec3 sum = vec3(0.), squares = vec3(0.); float light = 0., dark = here.w, bright = here.w, low = here.z, high = here.z; float side[4];
+  // Limit the colour box to pixels moving with this surface. Otherwise a
+  // departing foreground opens up the box just where the background needs it.
+  const float speed = length(here.xy), tolerance = .75 + .08 * speed;
+  const float invMotion = 1. / (tolerance * tolerance);
+  vec3 sum = vec3(0.), squares = vec3(0.);
+  float mass = 0., dark = here.w, bright = here.w, divergence = 0.;
+  const vec2 grid = at - .5, f = fract(grid);
+  float side[4], average = 0.;
   for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
     const ivec2 q = clamp(p + ivec2(x, y), ivec2(0), top); const vec3 c = to(texelFetch(edit, q, 0).rgb); const vec4 g = texelFetch(guide, q, 0);
-    sum += c; squares += c * c; light += g.w; dark = min(dark, g.w); bright = max(bright, g.w); if (g.z >= 0.) { low = min(low, g.z); high = max(high, g.z); }
-    if (x == 0 && y != 0) side[y < 0 ? 0 : 1] = abs(g.z - here.z); if (y == 0 && x != 0) side[x < 0 ? 2 : 3] = abs(g.z - here.z);
+    const vec2 dv = g.xy - here.xy;
+    const float separation = dot(dv, dv) * invMotion;
+    const float w = surface(g.z, here.z, 2. * exact) * (1. - smoothstep(.25, 4., separation));
+    mass += w; sum += w * c; squares += w * c * c;
+    const float light = mix(here.w, g.w, w);
+    average += light * (x < 0 ? f.x : x > 0 ? 1. - f.x : 1.) * (y < 0 ? f.y : y > 0 ? 1. - f.y : 1.);
+    dark = min(dark, light); bright = max(bright, light);
+    divergence = max(divergence, g.z >= 0. ? separation : 0.);
+    const float dz = g.z >= 0. ? abs(g.z - here.z) : 0.;
+    if (x == 0 && y != 0) side[y < 0 ? 0 : 1] = dz;
+    if (y == 0 && x != 0) side[x < 0 ? 2 : 3] = dz;
   }
-  // The same surface as then: as near, within what its own slope explains. At a silhouette, whose depth moves with the title's jitter, a neighbour's
-  // nearness counts for a little.
-  const float slope = min(side[0], side[1]) + min(side[2], side[3]) + 2. * exact; const vec2 grid = at - .5, f = fract(grid); const ivec2 base = ivec2(floor(grid)); float same = 0., edge = 0., was = 0.;
+  // Motion can change across the entire picture during a camera pan. Test
+  // acceleration at motion boundaries, where two objects can share a depth.
+  const float movingEdge = again != 0 ? 0. : smoothstep(.25, 4., divergence);
+  const float slope = min(min(side[0], side[1]) + min(side[2], side[3]), .05 * here.z) + 2. * exact;
+  const ivec2 base = ivec2(floor(grid));
+  float same = 0., was = 0.;
+  float taps[4], oldAverage = 0., continuity = 1.;
   for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
-    const vec4 g = texelFetch(lastGuide, clamp(base + ivec2(x, y), ivec2(0), top), 0); const float w = (x != 0 ? f.x : 1. - f.x) * (y != 0 ? f.y : 1. - f.y);
-    was += w * g.w; if (g.z >= 0.) { same += w * apart(g.z, here.z, here.z, slope); edge += w * apart(g.z, low, high, slope); }
+    const vec4 g = texelFetch(lastGuide, clamp(base + ivec2(x, y), ivec2(0), top), 0);
+    const vec2 dv = g.xy - here.xy;
+    const float match = surface(g.z, here.z, slope) * (1. - movingEdge * smoothstep(1., 9., dot(dv, dv) * invMotion));
+    const float w = (x != 0 ? f.x : 1. - f.x) * (y != 0 ? f.y : 1. - f.y) * match;
+    continuity = min(continuity, match); oldAverage += g.w;
+    taps[2 * y + x] = w;
+    same += w; was += w * g.w;
   }
-  // ... and as bright as something around it now
-  const float other = again != 0 ? 8. * abs(was - here.w) : max(was - bright, dark - was) - .25 * (bright - dark), trust = max(smoothstep(.25, .75, same), .3 * smoothstep(.25, .75, edge)) * (1. - smoothstep(.02, .1, other));
-  const vec4 then = finite(old(at), vec4(mine, here.w)); const float count = textureLod(lastAge, at / vec2(size), 0.).r; const vec3 mean = sum / 9., spread = sqrt(max(squares / 9. - mean * mean, vec3(0.))) * width + least;
-  const vec3 before = to(then.rgb), off = (before - mean) / spread; const float out1 = max(max(abs(off.x), max(abs(off.y), abs(off.z))), 1.);
-  const vec4 held = vec4(from(mean + (before - mean) / out1), light / 9. + (then.a - light / 9.) / out1); // towards the mean, so the hue holds
-  // Read between pixels a long memory goes soft. The brightness goes soft with it and LIFT fits the one to the other; without LIFT it is shorter there
-  const vec2 between = 4. * f * (1. - f); const float frames = clamp(count, 0., most / (1. + soft * max(between.x, between.y))) * trust / out1;
+  if (same <= .025) { imageStore(next, p, vec4(mine, here.w)); imageStore(age, p, vec4(1.)); return; }
+  was /= same;
+  // A cubic would mix the rejected texels straight back in at a silhouette.
+  vec4 then = vec4(0.);
+  if (same < .999) {
+    for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x)
+      then += taps[2 * y + x] * texelFetch(last, clamp(base + ivec2(x, y), ivec2(0), top), 0);
+    then /= same;
+  } else then = old(at);
+  then = finite(then, vec4(mine, here.w));
+  const float count = textureLod(lastAge, at / vec2(size), 0.).r;
+
+  // An excursion followed by a return towards the accumulated brightness
+  // suggests flicker. Keep more of it in memory than a sustained light change.
+  const float diff = was - here.w;
+  const float flicker = smoothstep(1.5e-5, 4.e-4, diff * (was - then.a)) * (1. - smoothstep(.06, .16, abs(diff)));
+  const float allowance = min(.25 * (bright - dark), .05) + .02 * flicker;
+  // Compare the same 2x2 footprint in both frames to detect a coherent light
+  // change even on textured areas. Leave room for subpixel sampling differences.
+  const float change = sign(diff) * .25 * (oldAverage - average);
+  const vec2 between = 4. * f * (1. - f);
+  const float aliasMargin = .18 * (bright - dark) * max(between.x, between.y);
+  const float lamp = (min(abs(diff), change) - .023 - .05 * flicker - aliasMargin) * 1.8 * continuity * smoothstep(7.5, 9., mass);
+  const float other = again != 0 ? 8. * abs(diff) : max(max(was - bright, dark - was) - allowance, lamp);
+  const float trust = smoothstep(.025, .7, same) * (1. - smoothstep(.02, .1, other));
+  const vec3 mean = sum / mass, sigma = sqrt(max(squares / mass - mean * mean, vec3(0.)));
+  const vec3 delta = to(then.rgb) - mean;
+  // Include the centre in the clipping box, even when a single thread or
+  // highlight lies more than one standard deviation from its neighbours.
+  const vec3 spread = max(sigma * width, sign(delta) * (to(mine) - mean)) + least * (1. + flicker);
+  const vec3 off = abs(delta) / spread;
+  const float out1 = max(max(off.x, max(off.y, off.z)), 1.);
+  const float light = clamp(then.a, max(dark - allowance, 0.), bright + allowance);
+  const vec4 held = vec4(from(mean + delta / out1), mix(here.w, light, 1. / out1));
+  const float limit = most / (1. + soft * (1. - .5 * flicker) * max(between.x, between.y));
+  // Apply confidence to the final blend weight. A long history must never
+  // turn a weak surface match into a strong one. Keep the effective age in sync.
+  const float memory = clamp(count, 0., limit) / out1;
+  const float frames = memory * trust / (1. + memory * (1. - trust));
   imageStore(next, p, mix(vec4(mine, here.w), held, frames / (frames + 1.))); imageStore(age, p, vec4(min(frames + 1., most)));
 }
 #elif defined(LIFT)

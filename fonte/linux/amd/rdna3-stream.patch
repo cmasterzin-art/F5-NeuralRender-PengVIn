@@ -1,0 +1,167 @@
+--- a/windows/shaders/rdna3/include/fswin_body.glsl
++++ b/windows/shaders/rdna3/include/fswin_body.glsl
+@@ -712,8 +712,23 @@
+     NR_FRAG_B mq[NR_MF][NR_CF];
+     for (int g = 0; g < NR_HEADS; ++g) {
+ #endif
++        // On GFX11 each fragment is twice the GFX12 register footprint. Fold
++        // hidden rows into both middle projections immediately, in increasing K.
++#ifdef NR_F5_MID
++#if !NR_HWAVES || !NR_ACT_F32 || NR_ACC_F16 != 0 || NR_ACTIVATION_LUT || (NR_PACKED_DENSE & 1)
++#error F5 streaming expansion requires head split, plain weights and FP32
++#endif
++        NR_ACCF f5_mid[NR_DF][NR_MF];
++        for (int n = 0; n < NR_DF; ++n)
++            for (int m = 0; m < NR_MF; ++m) f5_mid[n][m] = NR_ACCZERO;
++#else
+         NR_FRAG_B eqg[NR_MF][NR_HGF];
++#endif
+ #if NR_HWAVES
++#if defined(NR_F5_PAIR) && !NR_SWI4
++#undef NR_EXPAND_GROUP
++#define NR_EXPAND_GROUP 2
++#endif
+ #ifndef NR_EXPAND_GROUP
+ #define NR_EXPAND_GROUP 2
+ #endif
+@@ -742,6 +757,9 @@
+ #ifndef NR_EXPAND_KLOOP
+ #define NR_EXPAND_KLOOP
+ #endif
++#ifdef NR_F5_MID
++        [[dont_unroll]]
++#endif
+         for (int h = 0; h < NR_HGF; h += NR_EXPAND_GROUP) {
+             NR_ACCF a[NR_EXPAND_GROUP][NR_MF];
+ #if NR_SWI4
+@@ -855,6 +873,24 @@
+                         for (int m = 0; m < NR_MF; ++m) NR_RND(a[p][m])
+             }
+ #endif
++#ifdef NR_F5_MID
++            for (int p = 0; p < NR_EXPAND_GROUP; ++p) {
++                NR_FRAG_B f5_b[NR_MF];
++                for (int m = 0; m < NR_MF; ++m) NR_MG(m)
++                    for (int c = 0; c < 8; c += 2) {
++                        const fe4m3vec2 qp = nr_quant_pair32(vec2(
++                            NR_ACTP(a[p][m][c], c), NR_ACTP_B(a[p][m][c+1], c+1)));
++                        NR_OPPUT(f5_b[m], c, qp)
++                    }
++                for (int n = 0; n < NR_DF; ++n) {
++                    NR_OPA f5_w;
++                    NR_LOAD_A(f5_w, NR_WARENA,
++                              NR_TILE(pc.mid_off, uint(g * NR_DF + n) * 16u, uint(h + p) * 16u,
++                                      uint(NR_HG)), 16u);
++                    for (int m = 0; m < NR_MF; ++m) NR_MMA(f5_mid[n][m], f5_w, f5_b[m]);
++                }
++            }
++#else
+             for (int p = 0; p < NR_EXPAND_GROUP; ++p)
+             for (int m = 0; m < NR_MF; ++m) NR_MG(m)
+ #if NR_ACTIVATION_LUT
+@@ -897,6 +933,7 @@
+                     eqg[m][h + p][c] = nr_quant_e4m3(NR_F16(nr_act(a[p][m][c])));
+ #endif
+ #endif
++#endif
+         }
+ #else
+         for (int h = 0; h < NR_HGF; ++h) {
+@@ -988,7 +1025,10 @@
+ #else
+ #define NR_MQ(m, nf) mq[m][nf]
+ #endif
+-#if (NR_PACKED_DENSE & 1) && NR_HWAVES
++#ifdef NR_F5_MID
++            NR_ACCF a[NR_MF];
++            for (int m = 0; m < NR_MF; ++m) a[m] = f5_mid[n][m];
++#elif (NR_PACKED_DENSE & 1) && NR_HWAVES
+             NR_ACCF a[NR_MF];
+             for(int m=0;m<NR_MF;++m) a[m]=nr_mid_acc[n][m];
+ #else
+@@ -2194,7 +2234,13 @@
+ #undef NR_EXPB
+         }
+ #else
++#ifdef NR_F5_STREAM
++#if !NR_HWAVES || !NR_V_REGS || NR_EXP_NOHI_HEAD || NR_ACC_F16 != 0 || !NR_QUANT_PAIRED || NR_QBATCH_ON || NR_VOMERGE
++#error F5 streaming context needs the head split with V retained and FP32 accumulation
++#endif
++#else
+         NR_OPB pb[NR_MF][NR_JF];
++#endif
+ #ifdef NR_DIAG_BIAS_ONCE
+         // diagnostic (wrong picture): one bias fragment loaded per window
+         // and used for all sixteen blocks - bounds what the bias loads cost.
+@@ -2203,6 +2249,9 @@
+                         uint(NR_WIN));
+ #endif
+         for (int m = 0; m < NR_MF; ++m) NR_MGA(m) {
++#ifdef NR_F5_STREAM
++            NR_OPB f5_p[NR_JF];
++#endif
+             f16vec2 pq2[NR_JF][4];
+             NR_ACCF lg[NR_JF];
+ #if NR_BIAS_SEED
+@@ -2274,8 +2323,28 @@
+                     // On an FP8 part NR_PROB_BOUNDED took the bare convert, which for these bounded
+                     // probabilities is the same rounding; here it is the quantiser either way.
+                     fe4m3vec2 q = nr_quant_pair(NR_N2_P(x, y));
++#ifdef NR_F5_STREAM
++                    NR_OPPUT(f5_p[j], 2 * c, q)
++                }
++                // All V tiles already reside in registers, so only one row of P must remain live.
++                for (int e = 0; e < NR_DF; ++e) {
++                    NR_ACCF f5_ctx = NR_ACCZERO;
++                    for (int j = 0; j < NR_JF; ++j) NR_MGJ(j) {
++                        NR_MMA(f5_ctx, vreg[e][j], f5_p[j]);
++                    }
++                    NR_STAGE_FRAG f5_out;
++                    for (int c = 0; c < 8; c += 2) {
++                        NR_QPAIR_T qp = NR_QP_CTX(NR_N2_CTX(f5_ctx[c], f5_ctx[c + 1]));
++                        f5_out[c] = qp.x;
++                        f5_out[c + 1] = qp.y;
++                    }
++                    NR_STORE_ACC_COL(f5_out, lds_y, NR_LXB_
++                                     uint(m * NR_CF + hh * NR_DF + e) * 256u, 16u);
++                }
++#else
+                     NR_OPPUT(pb[m][j], 2 * c, q)
+                 }
++#endif
+         }
+ #endif
+ #else
+@@ -2482,7 +2551,7 @@
+ #endif
+         }
+ #endif
+-#if !(NR_HWAVES && NR_EXP_NOHI_HEAD)
++#if !(NR_HWAVES && NR_EXP_NOHI_HEAD) && !defined(NR_F5_STREAM)
+         // ctx^T = V^T . P^T; this head's output occupies channel fragments
+         // [hh*NR_DF, (hh+1)*NR_DF) of the concatenated C rows.
+         for (int e = 0; e < NR_DF; ++e) {
+--- a/windows/shaders/rdna3/include/coopmm.glsl
++++ b/windows/shaders/rdna3/include/coopmm.glsl
+@@ -143,7 +143,16 @@
+ #define NR_IACC_ZERO NR_FRAG_IACC(0)
+-// The int8 fragment holds 32 nibbles, a gfx11 iu4 WMMA reads 16: a fragment is multiplied twice into the same accumulator
+-// and the second multiply is marked saturating, which the host's rewrite (nrvk.hpp rewrite_iu4) turns into "read the
+-// other half of the operands". Accumulations of nibble products never get near saturating.
+-#define NR_I4_MMA2(c, a, b) { (c) = coopMatMulAdd((a), (b), (c)); \
+-    (c) = coopMatMulAdd((a), (b), (c), gl_MatrixOperandsSaturatingAccumulation); }
++// GFX11: two 16-element signed products per 32 nibbles. Sign-extend both halves
++// of each byte into real int8 operands. No driver-binary substitution and no
++// saturating accumulation. Even a full 4096-element row fits in 32 bits.
++#define NR_F5_UNPACK(dst, src, off) { \
++    for (int f5_i = 0; f5_i < 8; ++f5_i) { \
++        const int f5_v = int((src)[(off) + f5_i]); \
++        (dst)[2*f5_i]   = int8_t(bitfieldExtract(f5_v, 0, 4)); \
++        (dst)[2*f5_i+1] = int8_t(bitfieldExtract(f5_v, 4, 4)); \
++    } }
++#define NR_F5_DOT(c, a, b, off) { \
++    NR_FRAG_I8A f5_a; NR_FRAG_I8B f5_b; \
++    NR_F5_UNPACK(f5_a, a, off) NR_F5_UNPACK(f5_b, b, off) \
++    (c) = coopMatMulAdd(f5_a, f5_b, (c)); }
++#define NR_I4_MMA2(c, a, b) { NR_F5_DOT(c, a, b, 0) NR_F5_DOT(c, a, b, 8) }
+ #endif

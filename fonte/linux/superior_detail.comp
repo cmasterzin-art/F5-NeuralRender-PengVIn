@@ -1,0 +1,188 @@
+#version 460
+// Superior Scaling's Detail: what comes after the stabilizer (superior_temporal.comp) in the place of its LIFT, at the frame's own size. GATHER: the
+// brightness of the network's input over frames, moved to where it is now, so its shimmer and grain cancel and its texture stays. GIVE: the steadied
+// edit at the frame's size, with the texture it takes away given back and the input's shimmer taken out. The resolve only ever sees an edit.
+// Bindings as DlssNrSuperior_Vk lays them out (t0-t3: 1-4, t4: 9, u0: 5, u1: 6). SPDX-License-Identifier: GPL-3.0-only
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std140, binding = 0) uniform Params { ivec2 size, raster; uint fresh; float most, aim, share, high, calm; }; // size: of the frame; raster: of the network. aim: the part of the input's texture to end with, share: of what is missing to that; high: the gain the resolve has for the edit's fine part; calm: how much of the shimmer goes
+const vec3 luma = vec3(.25, .5, .25);
+float finite(float c, float other) { return isnan(c) || isinf(c) ? other : c; }
+#ifdef GATHER
+#include "superior_motion.glsl"
+layout(binding = 1) uniform sampler2D frame; layout(binding = 3) uniform sampler2D guide; layout(binding = 4) uniform sampler2D last; layout(binding = 9) uniform sampler2D age;
+layout(binding = 5, rg16f) uniform writeonly image2D next; // the gathered brightness; how many frames it holds
+vec3 lobe(vec3 x) { x = max(abs(x), 1e-4) * 3.14159265; return sin(x) * sin(x / 3.) * 3. / (x * x); }
+float old(vec2 at, float mine) { // Lanczos in six by six pixels, nine gathers: every frame reads the last one between its pixels again, and a cubic takes the pores away in a few
+  const vec2 c = floor(at - .5), t = at - .5 - c; vec3 xa = lobe(vec3(-2., 0., 2.) - t.x), xb = lobe(vec3(-1., 1., 3.) - t.x), ya = lobe(vec3(-2., 0., 2.) - t.y), yb = lobe(vec3(-1., 1., 3.) - t.y);
+  const float wx = dot(xa + xb, vec3(1.)), wy = dot(ya + yb, vec3(1.)); float sum = 0.;
+  vec4 box = vec4(0.);
+  for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) {
+    const vec4 g = textureGather(last, (c + 2. * vec2(x, y) - 1.) / vec2(size), 0);
+    if (x == 1 && y == 1) box = g;
+    sum += ya[y] * (xa[x] * g.w + xb[x] * g.z) + yb[y] * (xa[x] * g.x + xb[x] * g.y);
+  }
+  // Allow peaks supported by the current sample but suppress ringing outside both frames.
+  const float lo = min(min(box.x, box.y), min(box.z, box.w));
+  const float hi = max(max(box.x, box.y), max(box.z, box.w));
+  return clamp(sum / (wx * wy), min(lo, mine), max(hi, mine));
+}
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy), top = size - 1;
+  if (any(greaterThan(p, top))) return;
+  const float mine = finite(dot(texelFetch(frame, p, 0).rgb, luma), 0.);
+  if (fresh != 0u) { imageStore(next, p, vec4(mine, 0., 0., 0.)); return; }
+
+  const Track t = trackSurface(guide, p, size, mine);
+  const vec2 at = vec2(p) + .5 + t.offset;
+  const float held = texelFetch(age, t.pixel, 0).r;
+  // Zero vetoes both temporal passes on a disocclusion. One means the
+  // surface is valid but GATHER alone could not stabilize its luminance.
+  if (!t.valid || held <= 1. || any(lessThan(at, vec2(0.))) || any(greaterThanEqual(at, vec2(size)))) {
+    imageStore(next, p, vec4(mine, 0., 0., 0.));
+    return;
+  }
+  const vec2 prior = texelFetch(last, clamp(ivec2(floor(at)), ivec2(0), top), 0).rg;
+  const vec2 f = fract(t.offset), between = 4. * f * (1. - f);
+  const float apart = max(between.x, between.y);
+  // Avoid all nine gathers at rest and on integral translations.
+  const float was = finite(apart < 1e-4 ? prior.r : old(at, mine), mine);
+  float sum = 0., squares = 0.;
+  for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+    const float c = finite(dot(texelFetch(frame, clamp(p + ivec2(x, y), ivec2(0), top), 0).rgb, luma), mine);
+    sum += c; squares += c * c;
+  }
+  const float mean = sum / 9., sigma = sqrt(max(squares / 9. - mean * mean, 0.));
+  // Include isolated strands in the variance box. Reject light changes on
+  // flat surfaces, but protect small oscillations around a thin edge.
+  const float spread = max(1.65 * sigma, abs(mine - mean)) + .006;
+  const float off = max(abs(was - mean) / spread, 1.);
+  const float diff = abs(was - mine);
+  const float match = 1. - smoothstep(.028 + .55 * sigma, .095 + 1.45 * sigma, diff);
+  const float holds = clamp(finite(prior.g, 1.), 1., most);
+  const float memory = min(min(holds, most / (1. + 5. * apart)), 1.5 * (held - 1.)) / (off * off);
+  const float frames = memory * match / (1. + memory * (1. - match));
+  const float stable = mix(mine, mean + (was - mean) / off, frames / (frames + 1.));
+  imageStore(next, p, vec4(stable, frames + 1., 0., 0.));
+}
+#elif defined(GIVE)
+layout(binding = 1) uniform sampler2D frame; layout(binding = 2) uniform sampler2D steady; layout(binding = 3) uniform sampler2D gathered;
+layout(binding = 5, rgba16f) uniform writeonly image2D full; layout(binding = 6, rgba16f) uniform writeonly image2D none; // as LIFT writes them
+
+// Luminance of the guide and the signed edit in resolve units. Filtering both
+// together measures the actual loss at each scale, including LIFT's own gain.
+vec2 pairOf(vec4 c) { return vec2(c.a, high * dot(c.rgb, luma)); }
+
+// Four bilinear samples shared by two low passes. The radius is in output
+// pixels even when the model runs at a fraction of the output resolution.
+vec2 ring(vec2 uv, vec2 d, float center) {
+  vec3 total = vec3(0.);
+  for (int i = 0; i < 4; ++i) {
+    const vec2 v = pairOf(textureLod(steady, uv + d / vec2(size), 0.));
+    const float diff = v.x - center;
+    total += vec3(v, 1.) / (1. + 32. * diff * diff);
+    d = vec2(-d.y, d.x);
+  }
+  return total.xy / max(total.z, 1e-6);
+}
+
+float largest(vec4 x) { return max(max(x.x, x.y), max(x.z, x.w)); }
+
+// Opposite sides of a strand or a seam agree across its normal. On the flank
+// of a line only one side does. Check both axes and both diagonals to avoid
+// adding a dark rim next to a bright wire (or a bright rim on dark hair).
+vec2 support(ivec2 p, float center) {
+  const vec2 inv = 1. / vec2(size);
+  const vec4 tl = textureGather(gathered, vec2(p) * inv, 0);
+  const vec4 tr = textureGather(gathered, (vec2(p) + vec2(1., 0.)) * inv, 0);
+  const vec4 bl = textureGather(gathered, (vec2(p) + vec2(0., 1.)) * inv, 0);
+  const vec4 br = textureGather(gathered, (vec2(p) + 1.) * inv, 0);
+  const vec4 a = center - vec4(tl.x, tl.z, tl.w, tr.z);
+  const vec4 b = center - vec4(br.z, br.x, br.y, bl.x);
+  const float rise = max(largest(min(a, b)), 0.);
+  const float fall = max(largest(min(-a, -b)), 0.);
+  const float span = largest(max(abs(a), abs(b)));
+  // A gentle ramp can carry a wider texture. A sharp one-sided edge cannot.
+  const float budget = min(.09, 3. * span) * (1. - smoothstep(.025, .12, span));
+  return vec2(fall, rise) + budget;
+}
+
+float restore(ivec2 p, vec2 center, vec2 inner, vec2 middle, float confidence) {
+  const vec2 uv = (vec2(p) + .5) / vec2(size);
+  const vec2 near = ring(uv, vec2(2.5, .5), center.x);
+  const vec2 coarse = .4 * middle + .6 * near;
+  // At reduced resolution, keep the intermediate ring closer to the
+  // samples supporting this pixel. The outer ring retains half its extra
+  // reach for wider fabric patterns. Limit contraction below 2/3 scale.
+  const vec2 scale = clamp(vec2(raster) / vec2(size), vec2(2. / 3.), vec2(1.));
+  const vec2 wide = .08 * middle + .42 * near
+                  + .31 * ring(uv, vec2(-1.5, 4.5) * scale, center.x)
+                  + .19 * ring(uv, vec2(3.5, 5.5) * mix(vec2(1.), scale, .5), center.x);
+
+  // Four overlapping bands, from pores and hair to weave and folds. Only
+  // oppose the portion of an edit which removed existing, stabilized texture.
+  const vec2 a = center - inner, b = inner - middle, c = middle - coarse, d = coarse - wide;
+  const vec4 source = vec4(a.x, b.x, c.x, d.x), change = vec4(a.y, b.y, c.y, d.y);
+  const float exposure = clamp(.5 * wide.y / (max(wide.x, 0.) + .02), -.4, 0.);
+  const float boost = max(aim - 1.1, 0.); // only the explicit range above 100%
+  const vec4 loss = clamp(-change * sign(source) + (exposure + boost) * abs(source),
+                          vec4(0.), (1. + boost) * abs(source));
+  const float recovered = dot(sign(source) * loss, vec4(1., 1., .98, .89));
+  const vec2 limits = support(p, center.x);
+  return share * confidence * clamp(recovered, -limits.x, limits.y);
+}
+
+void main() {
+  const ivec2 p = ivec2(gl_GlobalInvocationID.xy), top = raster - 1;
+  if (all(equal(p, ivec2(0)))) imageStore(none, p, vec4(100.));
+  if (any(greaterThanEqual(p, size))) return;
+  const vec2 here = texelFetch(gathered, p, 0).rg;
+  const vec3 now = texelFetch(frame, p, 0).rgb;
+  const float mine = finite(dot(now, luma), here.r);
+  const float valid = smoothstep(1., 3., here.g);
+  const float confidence = mix(1., valid * (1. - smoothstep(.025, .14, abs(here.r - mine))), calm);
+  const bool detail = share > 0. && confidence > 0.;
+  const vec2 scale = vec2(raster) / vec2(size);
+  vec3 edit;
+  vec2 inner = vec2(0.), middle = vec2(0.);
+  if (raster != size || detail) {
+    // LIFT's 4x4 fit is also the second blur. Reuse the same reads for the
+    // narrow kernel and shorten both radii when the raster is coarse.
+    const vec2 at = (vec2(p) + .5) * scale - .5;
+    const ivec2 base = ivec2(floor(at)) - 1;
+    const vec2 off = vec2(base) - at;
+    vec4 mean = vec4(0.), both = vec4(0.);
+    vec3 small = vec3(0.);
+    float sum = 0.;
+    for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {
+      const vec4 c = texelFetch(steady, clamp(base + ivec2(x, y), ivec2(0), top), 0);
+      const vec2 d = off + vec2(x, y), k = 1. - .25 * d * d;
+      const float diff = c.a - here.r, range = 1. / (1. + 100. * diff * diff);
+      const float w = k.x * k.x * k.y * k.y * range;
+      sum += w;
+      mean += w * c;
+      both += w * c * c.a;
+      small += vec3(pairOf(c), 1.) * (max(1. - .75 * dot(d, d), 0.) * range);
+    }
+    mean /= sum;
+    both = both / sum - mean * mean.a;
+    edit = mean.rgb + clamp(both.rgb / (max(both.a, 0.) + 2e-4), vec3(-1.), vec3(3.)) * (here.r - mean.a);
+    inner = small.xy / max(small.z, 1e-6);
+    middle = pairOf(mean);
+  }
+  if (raster == size) edit = texelFetch(steady, p, 0).rgb;
+
+  float add = calm * (here.r - mine) * valid;
+  if (detail) {
+    const vec2 center = vec2(here.r, high * dot(edit, luma));
+    const float fraction = min(scale.x, scale.y);
+    inner = mix(center, inner, fraction);
+    middle = mix(inner, middle, fraction);
+    add += restore(p, center, inner, middle, confidence);
+  }
+  const vec3 whole = max(now + edit, vec3(0.));
+  const float bright = dot(whole, luma);
+  add = clamp(finite(add, 0.), -.5 * bright, .5 * bright + .02);
+  const vec3 tint = mix(vec3(1.), whole / max(bright, 1e-4), smoothstep(0., .04, bright));
+  imageStore(full, p, vec4(edit + tint * add / high, 1.));
+}
+#endif

@@ -57,23 +57,63 @@ struct F5Net
     void record(VkCommandBuffer cmd, const F5NetFrame& f)
     {
         NrSession& n = s(); n.retarget(cmd);
-        auto sync = [&](VkPipelineStageFlags from, VkAccessFlags did, VkPipelineStageFlags to, VkAccessFlags will) { VkMemoryBarrier b { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, did, will }; vkCmdPipelineBarrier(cmd, from, to, 0, 1, &b, 0, nullptr, 0, nullptr); };
-        const auto shade = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, move = VK_PIPELINE_STAGE_TRANSFER_BIT; const VkAccessFlags all = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        const bool mask = skin && f.tokens, bottom = last && f.bottom && f.own; bool open = false; // open: no barrier yet since the last dispatch
+        const auto shade = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, move = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        const VkAccessFlags write = VK_ACCESS_SHADER_WRITE_BIT, all = VK_ACCESS_SHADER_READ_BIT | write;
+        auto range = [](VkBuffer buf, VkDeviceSize off, VkDeviceSize bytes, VkAccessFlags from, VkAccessFlags to) {
+            return VkBufferMemoryBarrier { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, from, to,
+                VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, buf, off, bytes };
+        };
+        auto sync = [&](VkPipelineStageFlags from, VkPipelineStageFlags to, const VkBufferMemoryBarrier* b, uint32_t count) {
+            vkCmdPipelineBarrier(cmd, from, to, 0, 0, nullptr, count, b, 0, nullptr);
+            if (f.mark) f.mark(f.to, cmd, "sync");
+        };
+        // Layers write the activation arena (also its counters) and, on RDNA3, its FP16 twin.
+        // Weights are immutable. Only the final layer writes raw, synchronized by the caller.
+        const VkBufferMemoryBarrier layers[] = {
+            range(n.act.handle, 0, VK_WHOLE_SIZE, write, all), range(tokens, 0, VK_WHOLE_SIZE, write, all)
+        };
+        const uint32_t arenas = tokens == n.act.handle ? 1 : 2;
+        const bool mask = skin && f.tokens, bottom = last && f.bottom && f.own;
+        auto told = [&](size_t i) { if (!f.mark) return; char name[96] = "?"; if (disp[i] >= 0) { const Disp& at = n.disp[disp[i]]; std::snprintf(name, sizeof name, "%s/b%d", at.kern.c_str(), at.lo >= 0 ? n.run[at.lo]->block : at.s ? at.s->block : -1); } f.mark(f.to, cmd, name); };
         auto carry = [&](bool back) { uint64_t at = f.keep; for (const Kept& k : kept) { const VkBufferCopy c { back ? at : k.at, back ? k.at : at, k.bytes }; vkCmdCopyBuffer(cmd, back ? f.own : k.from, back ? k.from : f.own, 1, &c); at += k.bytes; } };
         for (size_t i = 0; i < n.steps.size(); ++i)
         {
             if (bottom && f.bottom == 2 && i == first)
             {
-                sync(shade, VK_ACCESS_SHADER_WRITE_BIT, move, VK_ACCESS_TRANSFER_WRITE_BIT); carry(true); sync(move, VK_ACCESS_TRANSFER_WRITE_BIT, shade, all); i = last - 1; open = false; continue;
+                // The cache comes from a transfer in a previous invocation. The arena may
+                // still be read by this frame's encoder. Only the cached interval is restored.
+                const VkBufferMemoryBarrier restore[] = {
+                    range(f.own, f.keep, keeps, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
+                    range(kept[0].from, kept[0].at, keeps, write, VK_ACCESS_TRANSFER_WRITE_BIT)
+                };
+                sync(move | shade, move, restore, 2);
+                carry(true);
+                if (f.mark) f.mark(f.to, cmd, "bottom, kept");
+                const auto ready = range(kept[0].from, kept[0].at, keeps, VK_ACCESS_TRANSFER_WRITE_BIT, all);
+                sync(move, shade, &ready, 1);
+                i = last - 1;
+                continue;
             }
             const bool keep = bottom && f.bottom == 1 && i == last, read = mask && i == skin;
             if (keep || read)
             {
-                sync(shade, VK_ACCESS_SHADER_WRITE_BIT, move | shade, VK_ACCESS_TRANSFER_READ_BIT | all);
+                VkBufferMemoryBarrier copy[4];
+                uint32_t count = 0;
+                if (keep) {
+                    copy[count++] = range(kept[0].from, kept[0].at, keeps, write, VK_ACCESS_TRANSFER_READ_BIT);
+                    copy[count++] = range(f.own, f.keep, keeps, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                }
+                if (read) {
+                    copy[count++] = range(tokens, tokensAt, tokenBytes, write, VK_ACCESS_TRANSFER_READ_BIT);
+                    copy[count++] = range(f.tokens, f.tokensAt, tokenBytes, write | VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+                }
+                sync(move | shade, move, copy, count);
                 if (keep) carry(false);
                 if (read) { const VkBufferCopy c { tokensAt, f.tokensAt, tokenBytes }; vkCmdCopyBuffer(cmd, tokens, f.tokens, 1, &c); }
-                sync(move, VK_ACCESS_TRANSFER_WRITE_BIT, shade, all); // what was read may be written over from here on
+                if (f.mark) f.mark(f.to, cmd, "copies");
+                // Only WAR here: the next layer can overwrite the *source*. The caller
+                // makes the copied mask visible before use, and restore handles the cache.
+                sync(move, shade, nullptr, 0);
             }
             const auto& step = n.steps[i]; const nrvk::Kernel* k = use(step.k); const void* push = step.push; uint8_t mine[128];
             if (k == &pre)
@@ -90,10 +130,10 @@ struct F5Net
             }
             dispatch(cmd, *k, step.gx, step.gy, step.gz, push, step.push_bytes);
             const bool end = i + 1 == n.steps.size(), joined = i < n.runner.no_barrier_after.size() && n.runner.no_barrier_after[i];
-            if (end || (joined && !(bottom && (i + 1 == first || i + 1 == last)))) continue;
-            compute_barrier(cmd, n.runner.exec_barrier, n.runner.inv_barrier);
+            told(i);
+            if (!end && (!joined || (bottom && (i + 1 == first || i + 1 == last))))
+                sync(shade, shade, layers, arenas);
         }
-        (void) open;
     }
 };
 }
@@ -109,8 +149,29 @@ F5_API void* f5net_make(const F5NetMake* m, char* why, size_t room)
         if (m->lock && m->unlock) { host.queue_lock = [&] { guard = m->lock(m->queueContext); }; host.queue_unlock = [&] { m->unlock(guard); }; } // the constructor lets go of both
         nr::RuntimeConfig c {}; c.root = m->models; c.width = m->width; c.height = m->height; c.colour_format = VK_FORMAT_R16G16B16A16_SFLOAT; c.network = m->network; c.layers = m->layers;
         struct Rest { Rest(bool on) { ::g_f5_rest = on; } ~Rest() { ::g_f5_rest = false; } } rest(m->rests != 0);
+#if NR_ARCH_RDNA3
+        const bool int4 = (m->network == 3 && m->layers >= 1) || (m->network == 2 && m->layers >= 3);
+        if (int4) {
+            // The packed 4-bit inputs are expanded exactly into signed bytes by the shader.
+            auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+                vkGetInstanceProcAddr(m->instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+            uint32_t count = 0;
+            if (!query || query(m->gpu, &count, nullptr) != VK_SUCCESS || !count)
+                throw std::runtime_error("cannot query int8 cooperative matrices");
+            std::vector<VkCooperativeMatrixPropertiesKHR> props(count, {VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
+            if (query(m->gpu, &count, props.data()) != VK_SUCCESS || std::none_of(props.begin(), props.end(), [](const auto& p) {
+                return p.MSize == 16 && p.NSize == 16 && p.KSize == 16 && p.scope == VK_SCOPE_SUBGROUP_KHR &&
+                    p.AType == VK_COMPONENT_TYPE_SINT8_KHR && p.BType == VK_COMPONENT_TYPE_SINT8_KHR &&
+                    p.CType == VK_COMPONENT_TYPE_SINT32_KHR && p.ResultType == VK_COMPONENT_TYPE_SINT32_KHR && !p.saturatingAccumulation;
+            })) throw std::runtime_error("no signed 16x16x16 int8 cooperative matrix");
+        }
+#endif
         auto n = std::make_unique<nr::F5Net>(); n->w = m->width; n->h = m->height; n->runtime = std::make_unique<nr::Runtime>(host, c); n->survey(); auto& s = n->s();
-       
+#if NR_ARCH_RDNA3
+        if (int4 && (!n->runtime->int4() || n->runtime->layers() != m->layers ||
+                      (m->network == 2 ? !n->runtime->small_fp8_optimized() : !n->runtime->silver_aardwold_optimized())))
+            throw std::runtime_error("requested optimized level unavailable, use the PengVIn adapter");
+#endif
         if (!s.kern.count(n->preName) || !s.kern.count("fswinimagepost32")) throw std::runtime_error("the network's first or last block has no kernel of F5's");
         return n.release();
     }

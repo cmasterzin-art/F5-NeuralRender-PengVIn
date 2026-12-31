@@ -8,7 +8,7 @@ A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR
 
 - **A GeForce RTX 40 or RTX 50 card.** It is developed on an RTX 5070, and a tester has run it on an RTX 5070 Ti. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20 and RTX 30 are not supported.
 - **Or a Radeon RX 7000 or RX 9000 card, still experimental.** See [AMD](#amd-experimental) below: the steps are different.
-- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version was built and tested on PengVIn `d0ee89f1` (the patch also applies to `8462b442`); on another one, the installer tells you if it doesn't fit.
+- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version was built and tested on PengVIn `1188c08f`, the Dec 31 nightly (it also carries a patch for `d0ee89f1` and `8462b442`); on another one, the installer tells you if it doesn't fit.
 - An up-to-date Linux (glibc 2.43 or newer), with `git`, `cargo`, `cc`, `glslangValidator`, `python3` and `numpy`.
 - **Your own copy of `nvngx_dlssnr.dll`, version 310.9.16.** It is not included because it belongs to NVIDIA and can't be redistributed. The installer checks the version.
 
@@ -27,7 +27,7 @@ Updating from an older version of this mod? Do the same with the new ZIP. Your s
 
 ## AMD (experimental)
 
-**Testers have run this mod in the game on RX 9000 cards**, the last ones with test builds of 0.6.1 on an RX 9060 XT 8 GB and 16 GB. Those builds were much slower than they should be: one of F5's own steps wrote about 4 KB of temporary memory for every pixel, several times a frame. This version fixes that. The fix was checked with AMD's Mesa driver simulating RX 7000 and RX 9000 cards, which runs no graphics, and on an RTX 5070, but **not on a real AMD card yet**. RX 7000 has not been tried on a real card, so save your work first.
+**Testers have run this mod in the game on RX 9000 cards**, the last ones with 0.6.1 on an RX 9060 XT 16 GB, where the network runs normally. 0.6.2 makes the steps around the network lighter: fewer cache flushes and copies, and much smaller shaders. We expect about 1 to 1.5 ms less per pass at 1440p on that card, but that is an estimate. The change was checked with AMD's Mesa driver simulating RX 7000 and RX 9000 cards, which runs no graphics, and by running both cards' network kernels, emulated, on an RTX 5070: the picture is right for both, the same as before the change. It has **not run on a real AMD card yet**. Nobody has tried RX 7000 on a real card at all, so save your work first. On an RTX 5070 the network now reads and writes the pictures in place, which takes about 1% off each pass (measured) with the same picture, bit for bit.
 
 On AMD, F5's menu and passes run around the network of [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), by mochizuki0323, which PengVIn itself installs.
 
@@ -41,10 +41,10 @@ What differs from NVIDIA:
 - **NR Pass at** has all three places since 0.5.8. **Before** and **After Super Resolution** work with FSR and with PengVIn's DLSS for AMD. With XeSS, use **Finished Picture**.
 - It starts in **After Super Resolution**. To make it lighter, lower **Model resolution** with **Superior Scaling** (see [Superior Scaling](#superior-scaling)), then use Preset B, 1 pass, or **Before Super Resolution**. In a tester's log from an RX 9060 XT (0.5.9, Preset A), F5 took about 14.7 ms a frame with the network at 2560x1440 and about 6.4 ms at 1696x960.
 - The network takes a while to build, the first time and whenever you change **Model resolution** or **Preset**. The picture stays as it is until then, and the menu says so.
-- F5 now runs its own version of the network, made from DLSSNR-AMD's code. With it, **Memory**, **Reuse bottleneck** and the model's skin mask (**Skin texture**, **Clean skin shadows**, **Skin softening**, **Tone and structure per region**) work too. The levels with int4 layers (Preset A's optimized network at Balanced, Performance or Ultra; Preset B's at Ultra) still use PengVIn's DLSSNR-AMD, without them. So do the optimized networks if PengVIn installed a DLSSNR-AMD release other than 0.1.1.
+- F5 now runs its own version of the network, made from DLSSNR-AMD's code. With it, **Memory**, **Reuse bottleneck** and the model's skin mask (**Skin texture**, **Clean skin shadows**, **Skin softening**, **Tone and structure per region**) work too. On the RX 9000 it is made from DLSSNR-AMD 0.1.2 and every level has them, also when PengVIn installed 0.1.1: the first time an optimized network runs, F5 makes its weights from the model you installed (110 to 150 MB for each Preset, in F5's `amd` folder). On the RX 7000, the levels with int4 layers (Preset A's optimized network at Balanced, Performance or Ultra; Preset B's at Ultra) now run in F5 too, if PengVIn's DLSSNR-AMD 0.1.1 has the files for them. If not, or if PengVIn installed another DLSSNR-AMD release, the optimized networks use PengVIn's DLSSNR-AMD, without these features.
 - **Preset** A and B run the models you installed in PengVIn. If one is missing, the other runs.
 
-When you report back, please say your card, your Mesa version, the FPS with NR on and off, and whether the picture looks right. The `F5-METER` lines of the log now say how much of the time goes to each stage.
+When you report back, please say your card, your Mesa version, the FPS with NR on and off, and whether the picture looks right. The `F5-METER` lines of the log say how much of the time goes to each stage and, since 0.6.2, to each part of the network.
 
 ## When PengVIn updates
 
@@ -70,7 +70,8 @@ The menu can also be in Portuguese: it starts in English, and **Menu** > **Menu 
 - **NR Pass at** chooses where the effect runs. **Before Super Resolution** is the lightest. **After** and **Finished Picture** run at screen size and cost much more.
 - **Preset** chooses the network. **Preset A** is the larger, older one: it changes the scene and its lighting more, and costs about 70% more time per pass. **Preset B** is the newer, lighter one. **Default** runs B.
 - **Local Tone** sets how much the scene's lighting changes, **Local Structure** the fine detail. Above 1, structure gets stronger on Preset A, but on Preset B it weakens the whole effect: keep it at 1 or less there and raise tone.
-- Too slow? Use Preset B, 1 pass, then a lower **Model resolution** with **Superior Scaling**, then **Before Super Resolution**.
+- **Quality** has five levels since 0.6.2: **High FP** (Finished Picture), **High**, **Medium**, **Low** and **Potato**. A click replaces the other Neural Rendering settings, the look included. F5LUT and Superior Scaling's stabilizer stay as they are.
+- Too slow? Pick a lower **Quality**, or use Preset B, 1 pass, then a lower **Model resolution** with **Superior Scaling**, then **Before Super Resolution**.
 - Still shimmering? Raise **Stability** (0.60 by default), just above **Pass 1**. If fast-moving things look soft, lower it.
 - Trails behind moving things? Lower **Memory** (0.85 by default), below **Stability**. Lower also weakens the effect; 1 is the strongest effect with the longest trail. **Local Structure** above 1 lengthens trails on Preset B.
 - **Image > Override** and **Sharpness** sharpen the result. Start at 0.3 or 0.4: sharpening also brings back some shimmer.
@@ -89,11 +90,13 @@ F5's best way to run the network at a lower resolution, now on NVIDIA and AMD. I
 
 1. On the **NR Input** page, lower **Model resolution** to about 67%.
 2. On the **NR Output** page, set **Upscale Mode** to **Superior Scaling**.
-3. Choose the **Temporal stabilizer**: **Light** (the default) or **Strong** give less shimmer, **Off** keeps more of the network's fine detail in motion.
+3. Choose the **Temporal stabilizer**: **Light** (the default) or **Strong** give less shimmer, **Off** keeps more of the network's fine detail in motion. **Detail**, new in 0.6.2, steadies like Strong and also brings back the texture the network smooths away: pores, strands of hair, fabric. In **Simple** it is **Rebuild fine detail**.
 
 On Windows the stabilizer is an NVIDIA DLSS of F5's own, which is not possible here. This port has its own instead, which needs no NVIDIA library. It is not DLSS and will not look exactly like the Windows version.
 
 - Since 0.6.1 it runs with several passes (tested with 1, 2 and 3) and together with **Compress screen edges**. It does not run with **Reuse detail**: there **Matched residual** runs and the menu says why.
+- **Detail** uses the same temporal filter as **Strong** and tracks luminance at output resolution to stabilize hair, vegetation and fine wires. It recovers texture present in the input that the network smoothed away. It works best at **Model resolution** from 60% to 100%.
+- Start with **Detail strength** at 100%. At 0%, stabilization stays active and texture recovery is off. Above 100%, extra contrast can emphasize noise. Before Super Resolution, recovery uses only the current picture. When depth or motion is unreliable, the filter limits reuse of older frames to prevent trails.
 - **Also at 100% and above** runs the stabilizer at full resolution too.
 - It takes some video memory: at 1440p with 67%, about 80 MB more than **Matched residual** with the stabilizer off, and about 140 MB more with it on.
 
@@ -101,7 +104,8 @@ On Windows the stabilizer is an NVIDIA DLSS of F5's own, which is not possible h
 
 - How fast it runs on anything other than the RTX 5070, and whether it works on cards nobody has tried.
 - Output to an HDR display has not been tested.
-- The final changes in 0.6.1 (the two menu layouts, Superior Scaling with several passes, the lower memory use and the AMD fix) were checked on a test bench, not in a game yet.
+- 0.6.2 has been checked on a test bench and tried only briefly in a game, on an RTX 5070. Its AMD changes have not run on a real AMD card yet.
+- PengVIn's new **Apex NR** upscaler, added in `1188c08f`, has not been tried in a game with F5. The code lets **Before** and **After Super Resolution** run around it. If something looks wrong, use DLSS or **Finished Picture**.
 - Games that upscale on a compute queue only work with **Finished Picture**; the log says so.
 - There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
 - The skin mask can pick up small patches that are not skin, such as light clothes or wood.

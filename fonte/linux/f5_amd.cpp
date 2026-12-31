@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <dlfcn.h>
 #include <memory>
@@ -54,15 +55,76 @@ bool Open()
 // reads> <kernel>. That folder is made of links, with the user's model files beside them; the driver's compiled pipelines stay in it.
 struct Mine { F5NetApi call {}; std::filesystem::path root; std::string broken; bool tried = false; } g_mine; // under g_making
 bool Rdna3() { return g_host.library.find("rdna3") != std::string::npos; }
-bool Levels(int network, int layers) { return !((network == 3 && layers >= 1) || (network == 2 && layers >= 3)); } // the others have int4 layers
-// The optimized networks' kernels go with the weights of the release they were made for: 0.1.2 has others under the same names, told by how many a file
-// holds (after its eight letters). With those the network runs on PengVIn's adapter. The plain ones have NVIDIA's weights, the same in every release.
+// The four RDNA 3 INT4 levels need the matching tables and quantized weights from this installation.
+// Leave the original model, shaders and on-disk settings alone. A partial installation uses the adapter.
+bool Levels(int network, int layers)
+{
+    if (!Rdna3() || !((network == 3 && layers >= 1) || (network == 2 && layers >= 3))) return true;
+    if (layers > 3) return false;
+    namespace fs = std::filesystem;
+    const char* suffix[] = { "", "-balanced", "-performance", "-ultra" };
+    const std::string model = network == 2 ? "CC_SMALL_FP8_OPTIMIZED" : "CC_SILVER_AARDWOLD_OPTIMIZED";
+    const fs::path source = fs::path(g_host.root) / "dlssnr-amd" / (model + suffix[layers]);
+    const fs::path data = g_mine.root / "dlssnr-amd", level = data / source.filename();
+    try
+    {
+        if (!fs::is_directory(level / "shaders" / "temporal") || !fs::is_directory(source / "vit") ||
+            !fs::is_regular_file(source / "settings.txt") || !fs::is_regular_file(data / (model + "_INT4.bin"))) return false;
+        for (const char* part : { "settings.txt", "vit", "swin", "vit-sink" })
+        {
+            const auto from = source / part, to = level / part;
+            std::error_code ec;
+            if (fs::read_symlink(to, ec) == from) continue;
+            if (fs::is_symlink(to)) fs::remove(to);
+            if (fs::exists(from)) fs::create_symlink(from, to);
+        }
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        LOG_WARN("neural provider: could not use RDNA 3 INT4 tables, keeping PengVIn's adapter: {}", e.what());
+        return false;
+    }
+}
+// The optimized networks' kernels go with the weights of the release they were made for, told by how many a file holds (after its eight letters): 0.1.1's on
+// RDNA3, 0.1.2's on RDNA4. The plain ones have NVIDIA's weights, the same in every release.
+uint32_t Holds(const std::filesystem::path& at) { std::ifstream file(at, std::ios::binary); char kind[8] {}; uint32_t count = 0; return file.read(kind, 8) && file.read(reinterpret_cast<char*>(&count), 4) ? count : 0; }
+const char* Pack(int network) { return network == 2 ? "CC_SMALL_FP8" : "CC_SILVER_AARDWOLD"; }
+uint64_t Sum(const std::vector<char>& b) { uint64_t s = 0xcbf29ce484222325, w; for (size_t i = 0; i + 8 <= b.size(); i += 8) { memcpy(&w, &b[i], 8); s = (s ^ w) * 0x100000001b3; s ^= s >> 29; } return s ^ b.size(); }
+std::vector<char> All(const std::filesystem::path& at) { std::ifstream f(at, std::ios::binary | std::ios::ate); if (!f) throw std::runtime_error(at.filename().string() + " is not here"); std::vector<char> b(size_t(f.tellg())); f.seekg(0); if (!f.read(b.data(), std::streamsize(b.size()))) throw std::runtime_error(at.filename().string() + " could not be read"); return b; }
+// DLSSNR-AMD 0.1.2's own way (delta_weights.py apply): the plain model with the entries that differ XORed. It is made once from the user's file.
+void Remake(int network, const std::filesystem::path& delta, const std::filesystem::path& out)
+{
+    namespace fs = std::filesystem; std::vector<char> pack = All(fs::path(g_host.root) / "dlssnr-amd" / (std::string(Pack(network)) + ".bin")); const std::vector<char> d = All(delta);
+    auto get = [](const std::vector<char>& b, size_t at, auto& v) { if (at > b.size() || b.size() - at < sizeof v) throw std::runtime_error("a weights file ends early"); memcpy(&v, &b[at], sizeof v); };
+    auto name = [&](const std::vector<char>& b, size_t& at) { uint32_t n; get(b, at, n); at += 4; if (n > b.size() - at) throw std::runtime_error("a weights file ends early"); std::string s(&b[at], n); at += n; return s; };
+    if (pack.size() < 16 || memcmp(pack.data(), "NRMODEL1", 8) || d.size() < 12 || memcmp(d.data(), "NRXDIFF1", 8)) throw std::runtime_error("a weights file is of another kind");
+    std::map<std::string, std::pair<uint64_t, uint64_t>> index; uint32_t count; get(pack, 8, count); size_t at = 16;
+    for (uint32_t i = 0; i < count; ++i) { const auto n = name(pack, at); uint64_t from, size; get(pack, at, from); get(pack, at + 8, size); at += 16; if (from > pack.size() || size > pack.size() - from) throw std::runtime_error("a weights file ends early"); index[n] = { from, size }; }
+    get(d, 8, count); at = 12;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto n = name(d, at); uint64_t size; get(d, at, size); at += 8; const auto to = index.find(n); if (to == index.end() || to->second.second != size || size > d.size() - at) throw std::runtime_error("the installed model is another one");
+        for (uint64_t k = 0; k < size; ++k) pack[to->second.first + k] ^= d[at + k]; at += size;
+    }
+    if (Sum(pack) != (network == 2 ? 0xb1f90ef3be14a9ccull : 0xef1d21d51b84ba07ull)) throw std::runtime_error("the optimized weights did not come out as they should");
+    const fs::path part = out.string() + ".part"; { std::ofstream f(part, std::ios::binary); f.write(pack.data(), std::streamsize(pack.size())); f.close(); if (!f) { std::error_code ec; fs::remove(part, ec); throw std::runtime_error("the optimized weights could not be written: is the disk full?"); } }
+    fs::rename(part, out);
+}
+// After Prepare: the weights for an optimized network beside its kernels. False: PengVIn's adapter runs it
 bool Fits(int network)
 {
     if (network < 2) return true;
-    std::ifstream file(std::filesystem::path(g_host.root) / "dlssnr-amd" / (network == 2 ? "CC_SMALL_FP8_OPTIMIZED.bin" : "CC_SILVER_AARDWOLD_OPTIMIZED.bin"), std::ios::binary); char kind[8] {}; uint32_t count = 0;
-    if (!file.read(kind, 8) || !file.read(reinterpret_cast<char*>(&count), 4)) return true; // the build says what is wrong with it
-    return count == (network == 2 ? 269u : 627u);
+    namespace fs = std::filesystem; const std::string file = std::string(Pack(network)) + "_OPTIMIZED.bin"; const fs::path given = fs::path(g_host.root) / "dlssnr-amd" / file, at = g_mine.root / "dlssnr-amd" / file, own = g_mine.root / file; std::error_code ec;
+    const uint32_t wanted = Rdna3() ? network == 2 ? 269u : 627u : network == 2 ? 255u : 599u; auto use = [&](const fs::path& to) { if (fs::read_symlink(at, ec) != to) { fs::remove(at, ec); fs::create_symlink(to, at); } return true; };
+    try
+    {
+        if (Holds(given) == wanted) return use(given);
+        if (Rdna3()) return false;
+        if (Holds(own) != wanted) { LOG_INFO("neural provider: making {} of DLSSNR-AMD 0.1.2 from the installed model", file); Remake(network, F5Host::ModelRoot() / "amd" / (std::string(Pack(network)) + "_OPTIMIZED.delta"), own); }
+        return use(own);
+    }
+    catch (const std::exception& e) { LOG_ERROR("neural provider: {} of DLSSNR-AMD 0.1.2 could not be made: {}", file, e.what()); return false; }
 }
 bool Prepare()
 {
@@ -76,7 +138,7 @@ bool Prepare()
         fs::create_directories(m.root / "dlssnr-amd"); std::ofstream(m.root / ".f5") << "made by F5; may be deleted\n";
         auto link = [&](const fs::path& to, const fs::path& at) { if (fs::read_symlink(at, ec) == to) return; fs::remove(at, ec); fs::create_directories(at.parent_path()); fs::create_symlink(to, at); };
         std::string set, path, kernel; for (std::istringstream lines(text); lines >> set >> path >> kernel;) if (set == kind) link(from / "spv" / kernel, m.root / "dlssnr-amd" / path);
-        for (auto& e : fs::directory_iterator(fs::path(g_host.root) / "dlssnr-amd")) if (e.path().extension() == ".bin") link(e.path(), m.root / "dlssnr-amd" / e.path().filename());
+        for (auto& e : fs::directory_iterator(fs::path(g_host.root) / "dlssnr-amd")) if (e.path().extension() == ".bin" && !e.path().stem().string().ends_with("_OPTIMIZED")) link(e.path(), m.root / "dlssnr-amd" / e.path().filename());
         void* so = dlopen((from / ("libf5_" + kind + ".so")).c_str(), RTLD_NOW | RTLD_LOCAL); if (!so) { const char* e = dlerror(); throw std::runtime_error(e ? e : "its library does not load"); }
         auto& c = m.call; c.make = (decltype(c.make)) dlsym(so, "f5net_make"); c.shape = (decltype(c.shape)) dlsym(so, "f5net_shape"); c.keeps = (decltype(c.keeps)) dlsym(so, "f5net_keeps"); c.bind = (decltype(c.bind)) dlsym(so, "f5net_bind"); c.record = (decltype(c.record)) dlsym(so, "f5net_record"); c.drop = (decltype(c.drop)) dlsym(so, "f5net_drop");
         if (!c.make || !c.shape || !c.keeps || !c.bind || !c.record || !c.drop) throw std::runtime_error("its library is of another version");
@@ -120,7 +182,7 @@ F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
         std::lock_guard one(g_making); auto Say = [mine](std::string s) { if (mine == g_newest) ::Say(std::move(s)); };
         if (n->gone) { Say({}); n->state.store(Net::Failed, std::memory_order_release); return; }
         char why[512] = ""; static const bool adapter = getenv("F5_AMD_ADAPTER") != nullptr;
-        if (!adapter && Levels(n->network, n->layers) && Fits(n->network) && Prepare())
+        if (!adapter && Prepare() && Fits(n->network) && Levels(n->network, n->layers))
         {
             // 0 and 3: SILVER_AARDWOLD and its optimized version, the larger network
             auto b = std::make_unique<Backend>(); b->gpu = host.gpu; b->d = host.device; b->sceneW = n->w; b->sceneH = n->h; b->scale = 1; b->large = n->network == 0 || n->network == 3; const std::string models = g_mine.root.string();
@@ -140,16 +202,23 @@ F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
     return n.release();
 }
 
-int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Vectors& v, bool reset, const Tuning& t)
+int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Vectors& v, bool reset, const Tuning& t, unsigned long long frame, unsigned pass)
 {
     const int state = n->state.load(std::memory_order_acquire); if (state == Net::Failed) return -1;
+    auto& parts = Backend::parts;
+    const bool measure = state == Net::Ready && parts.begin(g_host.at.device, g_host.at.gpu, cmd, frame);
+    auto stamp = [&](Parts::Stage step) { if (measure) parts.mark(cmd, step); };
     // One barrier for all that turns at a place: each barrier alone drains the card.
     struct Turn { VkImage image; VkImageLayout from, to; };
     auto turn = [&](std::initializer_list<Turn> all)
     {
         VkImageMemoryBarrier b[3]; uint32_t count = 0;
         for (const auto& t : all) if (t.image && t.from != t.to) b[count++] = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, t.from, t.to, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t.image, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-        if (count) vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, count, b);
+        if (count)
+        {
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, count, b);
+            stamp(Parts::Sync);
+        }
     };
     const auto src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, home = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; // the adapter takes and leaves its picture as a swapchain's
     const bool inPlace = in.image == out.image; if (inPlace && state != Net::Ready) return 0; // a later pass: the picture is there already
@@ -158,6 +227,7 @@ int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Ve
         turn({ { in.image, in.layout, src }, { out.image, VK_IMAGE_LAYOUT_UNDEFINED, dst } });
         const VkImageSubresourceLayers one { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }; const VkImageCopy whole { one, {}, one, {}, { n->w, n->h, 1 } };
         vkCmdCopyImage(cmd, in.image, src, out.image, dst, 1, &whole);
+        stamp(Parts::Copy);
     }
     const Turn back { inPlace ? VK_NULL_HANDLE : in.image, src, in.layout };
     if (state != Net::Ready) { turn({ back, { out.image, dst, out.layout } }); return 0; }
@@ -168,8 +238,10 @@ int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Ve
     const bool given = v.image != VK_NULL_HANDLE, again = reset || n->fresh || memcmp(&c, &n->last, sizeof c) || (!given && !n->estimated); // as PengVIn's own caller (Runtime::record)
     turn({ back, { out.image, inPlace ? in.layout : dst, home }, { v.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL } });
     char why[512] = ""; const int rc = g_api.record(n->runtime, cmd, out.image, VK_FORMAT_R16G16B16A16_SFLOAT, n->w, n->h, again, &c, given ? &m : nullptr, why, sizeof why);
+    stamp(Parts::Infer); // the external adapter exposes a single recording, not individual kernels
     turn({ { v.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }, { out.image, home, out.layout } });
     if (rc < 0) { LOG_ERROR("neural provider: DLSSNR-AMD: {}", why); Say(std::string("DLSSNR-AMD: ") + why); return -1; }
+    if (rc && measure) parts.finish(pass, n->w, n->h, n->network == 0 || n->network == 3, n->network, n->layers, "adapter");
     if (rc) { n->fresh = false; n->last = c; n->estimated = !given; }
     return rc ? 1 : 0;
 }
