@@ -55,6 +55,7 @@ pub mod stalls;
 pub mod swapchain;
 pub mod tape;
 pub mod texture_heap;
+pub mod xmx;
 pub mod trail;
 mod turn;
 pub mod reach;

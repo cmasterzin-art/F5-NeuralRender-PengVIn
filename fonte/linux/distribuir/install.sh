@@ -52,4 +52,18 @@ if ! certa "$X/f5/neural" && pesos; then echo '==> Renewing the network file'; p
 if ! certa "$X/f5/neural"; then echo '==> Generating the network from your DLL'; bash "$aqui/rede/gerar.sh" "$dll" "$X/f5/neural" || para 'Could not generate the network.'; fi
 echo '==> Testing the network on your GPU'
 python3 "$aqui/prova/prova.py" "$X/f5" || para 'The network did not give the expected result on this GPU, so F5 was not installed. Please open a GitHub issue with the lines above.'
+# The look "VI pretest": its changes are added to the weights in your DLL. If this fails, F5 installs without it.
+nome='VI pretest'; D=${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/f5; W=$D/nr_weights/$nome
+pronto() { (cd "$W" 2>/dev/null && sha256sum --quiet -c "$aqui/pesos/$nome/SHA256SUMS") >/dev/null 2>&1; }
+if ! pronto; then
+  if [[ -f $dll ]]; then
+    echo "==> Building the model \"$nome\" from your DLL"
+    mkdir -p "$W" && cp -- "$aqui/pesos/$nome"/* "$W/" && bash "$aqui/rede/pesos.sh" "$dll" "$W" && pronto || { rm -f -- "$W"/*.f5; echo "The model \"$nome\" could not be built. F5 works without it."; }
+  else echo "The model \"$nome\" needs nvngx_dlssnr.dll 310.9.16 one more time, and it is not in this folder. F5 installs without it; to add it later, put the DLL here and run this again."; fi
+fi
+# Chosen once: if you pick another model later, updates respect that.
+if pronto && [[ ! -e $W/.chosen ]]; then
+  [[ ! -f $D/OptiScaler.ini ]] || cp -- "$D/OptiScaler.ini" "$D/OptiScaler.ini.before-vi-pretest"
+  if r=$(python3 "$aqui/rede/ligar.py" "$D/OptiScaler.ini" "$nome"); then : > "$W/.chosen"; [[ $r != on ]] || echo "==> \"$nome\" is on for Preset B"; fi
+fi
 exec "$X/f5-pengvin"

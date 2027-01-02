@@ -164,9 +164,15 @@ static PLACED: &[Setting] = &[
     choice(SID_DLSS_PRESET, 0x5056_0305, Last::Open(config::dlss_last), Label::Each(dlss_label))
         .when(|| compact_choices().upscalers.contains(&Upscaler::Dlss) && config::dlss_last() > 0)
         .locked(|| (upscaler() != Upscaler::Dlss as i32).then_some(H_DIS_NEED_DLSS_ACTIVE)).then(Then::Rebuild),
+    percent(SID_DLSS_SHARPNESS, 0x5056_030b, pengvin_hle::settings::DlssSharpness::STEPS)
+        .when(|| compact_choices().upscalers.contains(&Upscaler::Dlss))
+        .locked(|| (upscaler() != Upscaler::Dlss as i32).then_some(H_DIS_NEED_DLSS_ACTIVE)),
     toggle(SID_APEX_RR, 0x5056_04ae)
         .when(|| compact_choices().upscalers.contains(&Upscaler::ApexNr))
         .locked(|| (upscaler() != Upscaler::ApexNr as i32).then_some(H_DIS_NEED_APEX_ACTIVE)).then(Then::Rebuild),
+    percent(SID_APEX_SHARPNESS, 0x5056_030d, pengvin_hle::settings::ApexSharpness::STEPS)
+        .when(|| compact_choices().upscalers.contains(&Upscaler::ApexNr))
+        .locked(|| (upscaler() != Upscaler::ApexNr as i32).then_some(H_DIS_NEED_APEX_ACTIVE)),
     list(SID_TAA.showing(|| config::title_taa(draft::taa_mode(), upscaler())), 0x5056_0401, AntiAliasing::MENU)
         .locked(|| (upscaler() != Upscaler::Off as i32).then_some(H_DIS_UPS_ACTIVE_AA)),
     choice(SID_FG_BACKEND.showing(draft::generation), 0x5056_0323, Last::Open(generation_last), Label::Each(generation_label))
@@ -196,7 +202,11 @@ static PLACED: &[Setting] = &[
     slider(SID_TREE_LOD, 0x5056_041D, crate::settings::TreeDistance::STEPS)
         .when(tree_lod::available),
     list(SID_SMALL_OBJECTS, 0x5056_043c, SmallObjects::MENU),
-    percent(SID_POPULATION, 0x5056_04b0, pengvin_game::population::Population::STEPS),
+    percent(Control { write: draft::set_crowds, ..SID_POPULATION }, 0x5056_04b0, pengvin_game::population::Population::STEPS)
+        .then(Then::Dependents).noted(crowds_note),
+    percent(SID_POPULATION_PEOPLE.showing(draft::people), 0x5056_04b2, pengvin_game::population::Population::STEPS),
+    percent(SID_POPULATION_TRAFFIC.showing(draft::traffic), 0x5056_04b4, pengvin_game::population::Population::STEPS),
+    percent(SID_POPULATION_PARKED.showing(draft::parked), 0x5056_04b6, pengvin_game::population::Population::STEPS),
     toggle(SID_MBLUR, 0x5056_0403).then(Then::Dependents),
     percent(SID_MBLUR_SCALE, 0x5056_0405, config::BLUR_SCALE_STEPS)
         .locked(|| (!draft::motion_blur()).then_some(H_DIS_NEED_MBLUR)),
@@ -217,6 +227,8 @@ static PLACED: &[Setting] = &[
         .when(looks_offered).locked(glass_lock),
     slider(SID_WINDOW_GLASS_DISTANCE, 0x5056_0496, crate::settings::GlassDistance::STEPS)
         .when(looks_offered).locked(glass_lock),
+    toggle(SID_FINE_HAIR, 0x5056_04b8).locked(hair_lock),
+    percent(SID_STRAND_WIDTH, 0x5056_04ba, crate::settings::StrandWidth::STEPS).locked(hair_lock),
     toggle(SID_CAR_PAINT, 0x5056_0498)
         .when(looks_offered).locked(looks_lock).then(Then::Dependents),
     percent(SID_CAR_PAINT_STRENGTH, 0x5056_049a, crate::settings::PaintStrength::STEPS)
@@ -233,12 +245,12 @@ static PLACED: &[Setting] = &[
     toggle(SID_THROTTLE_NOTCH, 0x5056_04a0)
         .locked(|| (!draft::adaptive_triggers()).then_some(0)),
     slider(SID_RUMBLE_STRENGTH, 0x5056_0473, pengvin_hle::settings::RumbleStrength::STEPS),
-    toggle(SID_STEAM_HAPTICS, 0x5056_0486),
     toggle(SID_CONTROLLER_HAPTICS, 0x5056_04a2).then(Then::Dependents),
     percent(SID_HAPTICS_STRENGTH, 0x5056_0475, pengvin_game::haptics::HapticsStrength::STEPS)
         .locked(|| (!draft::controller_haptics()).then_some(0)).then(Then::Dependents),
-    slider(SID_HAPTICS_GAIN_DB, 0x5056_04a4, pengvin_game::haptics::HapticsGain::STEPS).locked(haptics_lock),
+    toggle(SID_QUIET_HAPTICS, 0x5056_0486).locked(haptics_lock),
     toggle(SID_MIX_RUMBLE, 0x5056_04a6).locked(haptics_lock),
+    slider(SID_HAPTICS_GAIN_DB, 0x5056_04a4, pengvin_game::haptics::HapticsGain::STEPS).locked(haptics_lock),
     toggle(SID_CONTROLLER_SPEAKER, 0x5056_0463).then(Then::Dependents),
     slider(SID_SPEAKER_GAIN_DB, 0x5056_04a8, pengvin_game::haptics::SpeakerGain::STEPS).locked(speaker_lock),
     toggle(SID_POLICE_RADIO, 0x5056_04aa).locked(speaker_lock),
@@ -397,7 +409,8 @@ impl Setting {
     }
 
     pub(super) fn follows(&self) -> bool {
-        self.lock.is_some() || matches!(self.kind, Kind::Choice { last: Last::Live(_), .. })
+        let part = self.keys().iter().any(|key| crate::settings::POPULATION_PARTS.contains(key));
+        part || self.lock.is_some() || matches!(self.kind, Kind::Choice { last: Last::Live(_), .. })
     }
 
     pub(super) fn live_last(&self) -> Option<i32> {
@@ -697,7 +710,7 @@ fn is_off(key: &str) -> bool {
 
 /// Whether switching `setting` shows or hides rows set in under it.
 pub(super) fn folds(setting: &Setting) -> bool {
-    setting.keys().iter().any(|key| *key != shared::UPSCALER && !crate::settings::layout::nested(key).is_empty())
+    setting.keys().iter().any(|key| !matches!(*key, shared::UPSCALER | shared::POPULATION) && !crate::settings::layout::nested(key).is_empty())
 }
 
 unsafe fn push_layout(base: usize, items: usize, group: &str) {
@@ -951,6 +964,10 @@ fn neural_controls() -> bool {
     draft::neural_rendering() && gpu_caps::neural_gpu() && pengvin_gpu::vk::dlssnr::adjustable()
 }
 
+fn hair_lock() -> Option<u32> {
+    matches!(gpu_caps::upscaler(upscaler()), Upscaler::Off | Upscaler::Title).then_some(H_DIS_HAIR)
+}
+
 fn neural_rendering_lock() -> Option<u32> {
     // A saved choice must still be switchable after a change of GPU or output.
     if draft::neural_rendering() {
@@ -1166,6 +1183,10 @@ fn rate_note() -> Option<String> {
     } else {
         None
     }
+}
+
+fn crowds_note() -> Option<String> {
+    draft::crowds_custom().then(|| "Custom, since People, Moving Traffic and Parked Cars differ. Moving it sets all three.".to_owned())
 }
 
 fn hud_note() -> Option<String> {

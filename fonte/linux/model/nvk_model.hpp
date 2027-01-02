@@ -64,7 +64,7 @@ struct Memory {
   ~Memory() { if (host) vkUnmapMemory(d, m); if (buf) vkDestroyBuffer(d, buf, nullptr); if (m) F5Memory::Give(d, m); }
 };
 // The weights, one copy per device for every size and pass.
-struct WeightsOf : Memory {};
+struct WeightsOf : Memory { std::string of; int got = 0; }; // the set asked for (its folder, or nothing), and what became of it: 1 it runs, else why the stock weights do
 // What only a run needs, and the runs of a frame's passes come one after the other: one for all of them, whichever network each has. Nothing in
 // `work` outlives a run, so the executor's pictures that hold nothing across one lie in it too, behind the scene (F5Host::GroundOf).
 struct Ground {
@@ -168,6 +168,21 @@ struct Backend {
   // The weights stay through a change of size or passes; the owner drops them when F5 is off.
   static inline auto &store = *new std::array<std::shared_ptr<WeightsOf>, 2>; // Preset B's, Preset A's; never destroyed: at exit the device is already gone
   static void forget(bool idle = false) { for (auto &s : store) if (!idle || s.use_count() == 1) s.reset(); } // idle: those of a Preset that no pass has any more
+  std::string set_; // the folder of a weights set for this network, or nothing
+  int got() const { return weights ? weights->got : 0; }
+  // A set's weights in the layout of `data`, and its output's fourth row. The answers are DlssNr::WeightsOutcome's.
+  int custom(std::vector<uint32_t> &data, float *fourth) const {
+    if (large) return 2;
+    struct { uint32_t magic, version; uint64_t sum; float fourth[32]; } head; std::error_code e;
+    const auto path = std::filesystem::path(set_) / "WEIGHTS_CC_SMALL_FP8.B363EDC9.f5"; const auto bytes = std::filesystem::file_size(path, e); if (e) return 2;
+    std::ifstream file(path, std::ios::binary); if (!file.read((char *)&head, sizeof head)) return 8;
+    if (head.magic != 0x53573546) return 4;
+    if (head.version != 1) return 5;
+    if (bytes != sizeof head + model().dataWords * 4ull) return 4;
+    data.resize(model().dataWords); if (!file.read((char *)data.data(), data.size() * 4)) return 8;
+    if (digest(data.data(), data.size() * 4) != head.sum) return 4;
+    memcpy(fourth, head.fourth, sizeof head.fourth); return 1;
+  }
   int init(const std::filesystem::path &root) try {
     VkPhysicalDeviceProperties props; vkGetPhysicalDeviceProperties(gpu, &props);
     // GeForce RTX 50 (Blackwell, sm_120) and RTX 40 (Ada, sm_89): the same kernels, compiled for each
@@ -209,13 +224,14 @@ struct Backend {
       if (int e = fresh->skin.make(d, gpu, 4ull * p.cols * p.rows, false, "skin")) return e;
       memcpy(fresh->tables.host, p.tables.data(), p.tables.size() * 4); net = fresh; sizes.push_back(net);
     }
-    weights = store[large]; if (weights && weights->d != d) weights.reset();
+    weights = store[large]; if (weights && (weights->d != d || weights->of != set_)) weights.reset();
     if (!weights) {
-      std::vector<uint32_t> data; size_t bytes; if (!whole(0, large ? "data-a" : "data", data, bytes) || data.size() != model().dataWords) return large ? 8 : 2;
+      std::vector<uint32_t> data; size_t bytes; int got = set_.empty() ? 0 : custom(data, set.fourth);
+      if (got != 1 && (!whole(0, large ? "data-a" : "data", data, bytes) || data.size() != model().dataWords)) return large ? 8 : 2;
       data.insert(data.end(), (const uint32_t *)set.fourth, (const uint32_t *)set.fourth + 32);
       auto fresh = std::make_shared<WeightsOf>(); if (int e = fresh->make(d, gpu, net->plan.weights, true, large ? "weights A" : "weights B")) return e;
       if (!Relay::run(net->plan.blobs, data, fresh->host)) return 6;
-      weights = fresh; store[large] = weights;
+      fresh->of = set_; fresh->got = got; weights = fresh; store[large] = weights;
     }
     guideMost = guideWords(); depthMost = depthWords();
     uint64_t top = 0; auto take = [&](uint64_t words) { const uint64_t at = top; top += (words + 63) & ~63ull; return at; };

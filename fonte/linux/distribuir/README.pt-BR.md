@@ -8,7 +8,7 @@ Porte para Linux do [F5 de JanBlade](https://github.com/janblade/OptiScaler-F5-D
 
 - **GeForce RTX 40 ou RTX 50.** O desenvolvimento é feito numa RTX 5070, e um testador já rodou numa RTX 5070 Ti. As outras são experimentais: antes de instalar, o instalador roda a rede na sua placa e só continua se o resultado bater com o da 5070. RTX 20 e RTX 30 não funcionam.
 - **Ou Radeon RX 7000 ou RX 9000, ainda experimental.** Veja [AMD](#amd-experimental) abaixo: os passos são outros.
-- PengVIn já instalado e abrindo o jogo, com o driver NVK dele e **DLSS** como upscaler. Esta versão foi compilada e testada no PengVIn `1188c08f`, a nightly de 31/12 (ela também traz um patch para a `d0ee89f1` e a `8462b442`); em outra, o instalador avisa se não servir.
+- PengVIn já instalado e abrindo o jogo, com o driver NVK dele e **DLSS** como upscaler. Esta versão foi feita para o PengVIn 0.3.4 (`058be653`), a stable de 01/01, e jogada nele (ela também traz patches para a `1188c08f`, a `d0ee89f1` e a `8462b442`); em outra, o instalador avisa se não servir.
 - Um Linux recente (glibc 2.43 ou mais nova), com `git`, `cargo`, `cc`, `glslangValidator`, `python3` e `numpy`.
 - **A sua cópia da `nvngx_dlssnr.dll`, versão 310.9.16.** Ela não vem aqui porque é da NVIDIA e não pode ser repassada. O instalador confere a versão.
 
@@ -63,7 +63,7 @@ Desde a 0.6.1 o menu tem dois layouts, com o visual do próprio PengVIn:
 - **Simple** é o que abre primeiro. Tem os ajustes do dia a dia: ligar e desligar, qualidade, estilo, força, desempenho, o HUD e o próprio menu, e mostra quanto o Neural Rendering está custando.
 - **Advanced** é o menu completo, com todas as páginas e opções. O cartão vermelho **Advanced**, no topo de **Status & Presets**, abre esse menu, e o cartão **Simple**, no mesmo lugar, volta. A escolha fica guardada.
 
-As opções citadas abaixo ficam no **Advanced**. O painel pequeno antigo e os temas continuam lá, na aba **Menu**. Com o menu aberto, o controle também funciona: direcional, A, B, e L1/R1 para trocar de aba. Ele continua abrindo com **Insert**.
+As opções citadas abaixo ficam no **Advanced**. O painel pequeno antigo e os temas continuam lá, na aba **Menu**. Com o menu aberto, o controle também funciona: direcional, A, B, e L1/R1 para trocar de aba. Ele abre com **Insert** ou, desde a 0.6.5, pelo controle: segure **View** (Select, Share) e aperte o analógico direito. O mesmo atalho fecha, e dá para desligá-lo em **Menu**. O jogo ainda recebe o View que começa o atalho.
 
 O menu também pode ficar em português: ele vem em inglês, e **Menu** > **Menu language** (no Advanced, **Misc**) troca. Os termos comuns entre jogadores ficam em inglês. Este texto usa os nomes em inglês.
 
@@ -71,6 +71,8 @@ O menu também pode ficar em português: ele vem em inglês, e **Menu** > **Menu
 - **Preset** escolhe a rede. O **Preset A** é o maior e mais antigo: muda mais o ambiente e a luz, e custa cerca de 70% mais tempo por passe. O **Preset B** é o novo, mais leve. **Default** roda o B.
 - **Local Tone** define quanto a luz do ambiente muda, e **Local Structure**, o detalhe fino. Acima de 1, a estrutura fica mais forte no Preset A, mas no B ela enfraquece o efeito todo: nele, deixe em 1 ou menos e suba o tom.
 - **Quality** tem cinco níveis desde a 0.6.2: **High FP** (Finished Picture), **High**, **Medium**, **Low** e **Potato**. Um clique substitui os outros ajustes do Neural Rendering, inclusive o visual. O F5LUT e o estabilizador do Superior Scaling ficam como estão.
+- **Target FPS**, novo na 0.6.5, em **Performance** no Simple: escolha um FPS, e o Neural Rendering passa a trabalhar em 85% e depois 70% do tamanho que você escolheu enquanto o jogo estiver abaixo dele. Quando há folga, volta. Estilo e força não mudam. Vem desligado. Ele só economiza parte do que o Neural Rendering custa, então não leva a 60 um jogo que está longe disso, e o menu avisa quando chega ao limite. O FPS é o do próprio jogo, sem os quadros da frame generation. Na AMD é experimental: o efeito some por alguns segundos a cada troca, no máximo uma por minuto.
+- **Clean camera cuts**, novo na 0.6.5 e ligado de início (no Advanced, **NR Options**): quando a câmera corta e o jogo não avisa, o Neural Rendering começa de novo, e a cena anterior não aparece na nova.
 - Ficou pesado? Escolha um **Quality** menor, ou use o Preset B, 1 passe, depois **Model resolution** menor com o **Superior Scaling**, depois **Before Super Resolution**.
 - Ainda cintila? Aumente **Stability** (vem em 0,60), logo acima de **Pass 1**. Se coisas rápidas ficarem borradas, diminua.
 - Rastro atrás do que se move? Diminua **Memory** (vem em 0,85), abaixo de **Stability**. Menos também enfraquece o efeito; 1 dá o efeito mais forte e o rastro mais longo. **Local Structure** acima de 1 alonga o rastro no Preset B.
@@ -83,6 +85,16 @@ O menu também pode ficar em português: ele vem em inglês, e **Menu** > **Menu
 - **Compare & Debug** mostra o jogo com e sem o efeito, lado a lado ou com uma cortina, e pode congelar um quadro.
 - **Image > Fake HDR**, **F5LUT** e **Magnifier** também funcionam com o Neural Rendering desligado.
 - Pele com manchas? Baixe **Skin Structure** e **Local Structure** para 1.
+
+## VI pretest
+
+Um segundo visual para o **Preset B**, novo na 0.6.5.1, para placas NVIDIA. O `bash install.sh` monta esse modelo a partir da sua DLL e o liga, a não ser que você já tenha escolhido outro. Quem já usava o mod precisa pôr a DLL na pasta mais uma vez; sem ela, o F5 instala como antes, sem esse modelo.
+
+- Para trocar: **Advanced**, **Passes**, **Model weights**, **Preset B weights**. **Stock (the DLL's own)** é o modelo da NVIDIA.
+- Só funciona com **Preset B** ou **Default**. Escolher um nível de **Quality** o desliga, porque o nível troca também o modelo: escolha **VI pretest** na lista de novo, com o Preset B.
+- Ele clareia um pouco as áreas mais escuras em cenas escuras.
+- Não está disponível na AMD.
+- **Não é um treino nosso**: é o **RealPhoto-R7-EMA500**, de janblade, com outro nome e sem alteração. É **só para uso não comercial** e tem termos próprios, em `pesos/VI pretest/NOTICE.txt`.
 
 ## Superior Scaling
 
@@ -104,7 +116,8 @@ No Windows o estabilizador é um DLSS próprio do F5, o que não é possível aq
 
 - Com que velocidade roda fora da RTX 5070, e se funciona nas placas ainda não testadas. Mande as linhas `GPU:` e `Time per pass` que o instalador mostra.
 - A saída em monitor HDR não foi testada.
-- A 0.6.2 foi conferida em bancada e testada só rapidamente num jogo, numa RTX 5070. As mudanças para AMD ainda não rodaram numa placa AMD de verdade.
+- A 0.6.5 foi conferida em bancada numa RTX 5070, e as novidades dela ainda não foram testadas numa sessão longa de jogo. O FPS alvo ainda não rodou numa placa AMD de verdade, nem as mudanças da 0.6.2 para AMD.
+- O PengVIn 0.3.4 tem uma nitidez própria para DLSS e Apex NR. Em **Before** ou **After Super Resolution** ela roda depois do F5, e as duas se somam. Se a imagem ficar dura, baixe primeiro a do PengVIn.
 - O upscaler novo do PengVIn, o **Apex NR**, que veio na `1188c08f`, ainda não foi testado num jogo com o F5. O código permite **Before** e **After Super Resolution** em volta dele. Se algo ficar estranho, use DLSS ou **Finished Picture**.
 - Jogos que fazem o upscaling numa fila de compute só funcionam com **Finished Picture**; o registro avisa.
 - A máscara de pele pode pegar manchas pequenas que não são pele, como roupa clara ou madeira.
@@ -115,7 +128,7 @@ No Windows o estabilizador é um DLSS próprio do F5, o que não é possível aq
 
 ## Relatar um problema
 
-Diga a placa, a opção usada, a resolução e o que apareceu. Se puder, mande uma captura e o registro mais novo de `~/.local/state/PengVIn/runs/`. Leia o registro antes de mandar: ele pode ter o nome do seu usuário nos caminhos.
+Em **Status & Presets**, **Create report** grava um arquivo de texto em `reports/`, na pasta do F5, com placa, driver, ajustes e tempos, sem o nome do seu usuário nem suas pastas. Nada é enviado: leia e anexe. Diga também a resolução e o que apareceu. Se puder, mande uma captura e o registro mais novo de `~/.local/state/PengVIn/runs/`. Leia o registro antes de mandar: ele pode ter o nome do seu usuário nos caminhos.
 
 ## Remover
 
@@ -125,4 +138,4 @@ Diga a placa, a opção usada, a resolução e o que apareceu. Se puder, mande u
 
 ## Licença
 
-GPL-3.0. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data`, `data-a`, `plan` e `plan-a` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITS.md`.
+GPL-3.0, menos `pesos/VI pretest`, que é só para uso não comercial e tem aviso próprio. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data`, `data-a`, `plan`, `plan-a` e `.f5` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITS.md`.

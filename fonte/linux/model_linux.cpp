@@ -15,7 +15,10 @@ namespace
 {
 VkPhysicalDevice g_gpu; VkDevice g_device; F5Host::TitleMotion g_title; std::filesystem::path g_root;
 std::atomic<unsigned long long> g_evaluated, g_answers, g_resets; std::atomic<unsigned> g_features; unsigned long long g_frame;
-struct Feature { Backend net; Backend::Tuning tuning; F5Amd::Net* amd = nullptr; unsigned w = 0, h = 0; ~Feature() { F5Amd::Drop(amd, true); } };
+struct Feature { Backend net; Backend::Tuning tuning; F5Amd::Net* amd = nullptr; unsigned w = 0, h = 0; bool large = false; /* as asked for */ std::string set; ~Feature() { F5Amd::Drop(amd, true); } };
+struct Kept { std::unique_ptr<Feature> f; }; std::vector<Kept> g_kept; unsigned g_keep; bool g_took; // the oldest first
+std::string g_set[2], g_log; int g_got[2]; // the weights sets of Preset A and B (UTF-8 folders), and what became of them
+void Trim(size_t most) { while (g_kept.size() > most) g_kept.erase(g_kept.begin()); }
 const auto& InfoOf(void* r) { return static_cast<NVSDK_NGX_Resource_VK*>(r)->Resource.ImageViewInfo; }
 }
 
@@ -24,6 +27,9 @@ void F5Host::SetModelRoot(const std::filesystem::path& p) { g_root = p; }
 bool F5Host::Called() { return !g_root.empty(); }
 void F5Host::SetTitleMotion(const TitleMotion& m) { g_title = m; }
 F5Host::ModelCounters F5Host::Counters() { return { g_evaluated, g_answers, g_resets, g_features }; }
+void F5Host::KeepNetworks(unsigned most) { static const char* test = getenv("F5_KEEP"); g_keep = test ? unsigned(atoi(test)) : most; Trim(g_keep); }
+void F5Host::DropKept() { if (!getenv("F5_KEEP")) Trim(0); }
+bool F5Host::TookKept() { return g_took; }
 std::string F5Host::NetworkParts() { return Backend::parts.line(); }
 
 F5Host::Ground F5Host::GroundOf(void* feature)
@@ -33,6 +39,7 @@ F5Host::Ground F5Host::GroundOf(void* feature)
 }
 void F5Host::RestMemory(void* device, bool now)
 {
+    Trim(now ? 0 : g_keep);
     if (F5Amd::On()) F5Amd::Tick(now);
     if (now) {
         if (F5Amd::On()) AmdPipelines::drop((VkDevice) device);
@@ -43,6 +50,7 @@ void F5Host::RestMemory(void* device, bool now)
     // so does AMD's, whose next network is built for seconds beside the frames.
     const bool amd = F5Amd::On(), runs = !amd && g_features;
     if (!now && ++F5Memory::quiet < (runs ? 150 : 600)) return;
+    if (!g_features) Trim(0);
     F5Memory::quiet = 0; if (!amd) Backend::forget(runs && !now);
     F5Memory::Purge((VkDevice) device);
     if (F5Memory::Lists() && !now) F5Memory::List();
@@ -67,20 +75,30 @@ int dlssnr_vk_init(const wchar_t*, const wchar_t*, void*, void* gpu, void* devic
 void* dlssnr_vk_create(void*, void*, unsigned int w, unsigned int h, int preset, float, int, float, float, float, int, int)
 {
     if (!w || !h || w > 5120 || h > 2880) { LOG_ERROR("neural provider: {}x{} is out of its range", w, h); return nullptr; }
+    g_took = false; const bool isB = preset != 1; const std::string set = g_set[isB];
+    for (auto k = g_kept.begin(); k != g_kept.end(); ++k)
+        if (k->f->w == w && k->f->h == h && k->f->large == (preset == 1) && k->f->set == set) { auto* f = k->f.release(); g_kept.erase(k); g_took = true; ++g_features; return f; }
+    if (std::ranges::all_of(g_kept, [&](auto& k) { return uint64_t(k.f->w) * k.f->h < uint64_t(w) * h; })) Trim(0); // a larger one than any: their memory is worth more to it
+    Trim(g_keep);
     if (F5Amd::On())
     {
-        auto f = std::make_unique<Feature>(); f->w = w; f->h = h; f->amd = F5Amd::Make(w, h, preset == 1); if (!f->amd) return nullptr;
+        if (!set.empty()) { g_got[isB] = 2; g_log += "weights sets are not for the AMD network; the stock weights run\n"; }
+        auto f = std::make_unique<Feature>(); f->w = w; f->h = h; f->large = preset == 1; f->set = set; f->amd = F5Amd::Make(w, h, preset == 1); if (!f->amd) return nullptr;
         ++g_features; return f.release();
     }
     // As the library: 1 is Preset A, the older and larger network; 2 is Preset B, the newer one, which Default means in version 310.9
     std::unique_ptr<Feature> f; int rc = 8;
     for (bool large = preset == 1; rc == 8; large = false)
     {
-        f = std::make_unique<Feature>(); f->net.gpu = g_gpu; f->net.d = g_device; f->net.sceneW = w; f->net.sceneH = h; f->net.scale = 1; f->net.large = large;
+        f = std::make_unique<Feature>(); f->w = w; f->h = h; f->large = preset == 1; f->net.gpu = g_gpu; f->net.d = g_device; f->net.sceneW = w; f->net.sceneH = h; f->net.scale = 1; f->net.large = large; f->set = set; if (large == (preset == 1)) f->net.set_ = set;
         rc = f->net.init(F5Host::ModelRoot());
         if (rc == 8) { if (!large) break; LOG_ERROR("neural provider: Preset A's network (data-a, plan-a) is not here or not of this build; Preset B runs instead. Run install.sh with your nvngx_dlssnr.dll to make it"); }
     }
     if (rc) { LOG_ERROR("neural provider: the network could not be built ({})", rc); return nullptr; }
+    if (!set.empty())
+    {
+        g_got[isB] = f->net.got(); const auto name = std::filesystem::path(set).filename().string(); g_log += std::string(isB ? "Model B" : "Model A") + " weights: " + (g_got[isB] == 1 ? "served from " + name : "stock, the set " + name + " could not be used (" + std::to_string(g_got[isB]) + ")") + "\n";
+    }
     ++g_features; return f.release();
 }
 int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, void* depth, void* motion, void* output, unsigned int w, unsigned int h, unsigned int dw, unsigned int dh, unsigned int mw, unsigned int mh, unsigned int dx, unsigned int dy, unsigned int mx, unsigned int my, int depthInverted, int reset, float intensity, int style, float structure, float tone, float skin, int autoMask, float mvX, float mvY)
@@ -143,7 +161,18 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
     if (F5Host::skin.last) F5Meter::Stamp((VkCommandBuffer) cmd, F5Meter::NetworkTo);
     ++g_evaluated; g_answers += net.completed - before; if (rc) LOG_ERROR("neural provider: recording failed ({})", rc); return rc == 0;
 }
-void dlssnr_vk_release(void* feature) { if (feature) { delete static_cast<Feature*>(feature); --g_features; } }
-int dlssnr_vk_shutdown(void*) { g_device = VK_NULL_HANDLE; return 1; }
-void dlssnr_vk_forget() { g_device = VK_NULL_HANDLE; }
+void dlssnr_vk_release(void* feature) 
+{
+    if (!feature) return;
+    auto f = std::unique_ptr<Feature>(static_cast<Feature*>(feature)); --g_features;
+    if (g_keep) { g_kept.push_back({ std::move(f) }); } // the executor has drained the card. One too many for now: the one it asks for next may be the oldest
+}
+int dlssnr_vk_shutdown(void*) { Trim(0); g_device = VK_NULL_HANDLE; return 1; }
+void dlssnr_weights_select2(const wchar_t* a, const wchar_t* b)
+{
+    for (int i = 0; i < 2; ++i) { auto s = std::filesystem::path(i ? b : a).string(); if (s != g_set[i]) { g_set[i] = std::move(s); g_got[i] = 0; } }
+}
+int dlssnr_weights_outcome(int modelB) { return g_got[modelB != 0]; }
+int dlssnr_weights_take_log(char* to, int size) { const int n = std::min<int>(g_log.size(), size - 1); memcpy(to, g_log.data(), n); to[n] = 0; g_log.clear(); return n; }
+void dlssnr_vk_forget() { for (auto& k : g_kept) k.f.release(); g_kept.clear(); /* after a shutdown there are none; else the device is dead, and what was made on it is not touched */ g_device = VK_NULL_HANDLE; }
 }

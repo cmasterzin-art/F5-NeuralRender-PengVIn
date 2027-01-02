@@ -63,10 +63,14 @@ pub struct Loaded {
     nvk_rebar_off: bool,
     /// The firmware folder that a card runs much slower without after the switch, when the system lacks it.
     pub slower_without: Option<String>,
+    /// A switch can move the card back to NVIDIA's driver.
+    pub way_back: bool,
     /// How the card the title runs on reaches the CPU, when it hangs off a PCIe link.
     pub bus: Option<Bus>,
     pub components: Vec<Status>,
     pub last: Option<Last>,
+    /// The settings pick NVIDIA's kernel driver, and Nouveau holds the card.
+    pub nvidia_waits: bool,
 }
 
 pub struct Snapshot {
@@ -141,8 +145,24 @@ impl Snapshot {
             if resolved.settings.driver.vulkan == settings::Vulkan::Auto && !gpus.iter().any(|gpu| gpu.vendor == pengvin_core::gpu::NVIDIA) {
                 entries.retain(|entry| entry.key != "driver.vulkan");
             }
+            // Auto leads an NVIDIA card to Nouveau, one of the two kernel drivers NVK runs on.
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.key == "driver.vulkan")
+                && Driver::automatic(&resolved.settings, &gpus).family == settings::Family::Nvidia
+                && let Shape::Choice { options, .. } = &mut entry.shape
+            {
+                entry.help = en("NVK on NVIDIA’s Kernel Driver is an experiment and needs NVIDIA’s open kernel modules 620 or 621.");
+                for option in options.iter_mut().filter(|option| option.value.as_str() == Some("auto")) {
+                    *option = Choice::new(&settings::Vulkan::Auto, NVK_ON_NOUVEAU);
+                }
+            }
+            let raises = driver.selected_gpu(&resolved.settings, &gpus).is_some_and(crate::card_power::raises);
+            entries.retain(|entry| match entry.key.as_str() {
+                settings::RAISED_POWER => raises,
+                settings::POWER_MODE => raises && resolved.settings.driver.raised_power,
+                _ => true,
+            });
             let neural = driver.neural_gpu(&resolved.settings, &gpus);
-            let preview = preview::stage(&resolved.settings, &driver, &gpus, install::stable_release());
+            let preview = preview::stage(&resolved.settings, &driver, &gpus);
             Loaded {
                 neural_candidate: neural.is_some(),
                 neural_installed: pengvin_gpu::vk::dlssnr::installed(&resolved.settings.paths.dlssnr(), neural.is_some_and(driver::rdna3)),
@@ -155,6 +175,9 @@ impl Snapshot {
                 preview,
                 nvk_on_nvidia,
                 nvk_rebar_off,
+                way_back: driver.mesa(&resolved.settings) == Some(pengvin_core::mesa::Driver::Nvk)
+                    && !nvk_on_nvidia
+                    && nouveau::way_back(&gpus),
                 slower_without: (preview == Some(Stage::Switch)).then(|| nouveau::slower_without(&gpus)).flatten(),
                 entries,
                 resettable,
@@ -169,6 +192,8 @@ impl Snapshot {
                 bus,
                 components: setup::status(&resolved.settings, &Driver::preferred(&resolved.settings, &gpus)),
                 last: record::last(&resolved.settings.paths.logs),
+                nvidia_waits: resolved.settings.driver.vulkan == settings::Vulkan::Nvk
+                    && driver.selected_gpu(&resolved.settings, &gpus).and_then(driver::kernel_driver).as_deref() == Some("nouveau"),
                 driver,
                 resolved,
             }
@@ -180,7 +205,7 @@ impl Snapshot {
                 let (key, _) = settings::repair_line(&text)?;
                 Some((key, text))
             }).flatten(),
-            played: crate::playtime::read(profile.as_deref()),
+            played: crate::playtime::overall(),
             achievements: pengvin_win32::achievements::list_for_profile(profile.as_deref()),
             profile,
             requested: file.map(Path::to_path_buf),
@@ -227,6 +252,12 @@ impl Snapshot {
     pub fn driver_picks(&self) -> Option<Vec<String>> {
         let picks = self.loaded.as_ref().ok()?.resolved.settings.driver.picks();
         (!picks.is_empty() && picks.iter().all(|key| key == "driver.vulkan" || self.sets(key))).then_some(picks)
+    }
+
+    /// What Auto is called here. None where there is no Vulkan driver to pick.
+    pub fn automatic_driver(&self) -> Option<&str> {
+        let Shape::Choice { options, .. } = &self.entry("driver.vulkan")?.shape else { return None };
+        options.iter().find(|option| option.value.as_str() == Some("auto")).map(|option| &*option.label)
     }
 
     pub fn reset(&self, group: &str) -> Vec<String> {
@@ -279,6 +310,10 @@ fn resettable(resolved: &Resolved, values: &settings::Values, graphics: &[graphi
             keys.insert(entry.key.clone());
         }
     }
+    // A reset of it takes its parts back too.
+    if settings::POPULATION_PARTS.iter().any(|part| keys.contains(*part)) {
+        keys.insert(shared::POPULATION.to_owned());
+    }
     keys
 }
 
@@ -295,8 +330,8 @@ fn hidden(key: &str) -> bool {
 /// Whether an upscaling row belongs to the upscaler picked now.
 pub(super) fn suits(key: &str, display: &settings::Display) -> bool {
     match key {
-        "display.dlss_preset" | "display.ray_reconstruction" => display.upscaler == Upscaler::Dlss,
-        "display.apex_ray_reconstruction" => display.upscaler == Upscaler::ApexNr,
+        "display.dlss_preset" | "display.dlss_sharpness" | "display.ray_reconstruction" => display.upscaler == Upscaler::Dlss,
+        "display.apex_ray_reconstruction" | "display.apex_sharpness" => display.upscaler == Upscaler::ApexNr,
         "display.fsr4_model" => display.upscaler == Upscaler::Fsr4,
         "display.render_scale" => display.upscaler == Upscaler::Title,
         "display.ray_regeneration" => !display.reconstructs(),
@@ -412,7 +447,8 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
             shared::NEURAL_INTENSITY | shared::NEURAL_LOCAL_TONE | shared::NEURAL_LOCAL_STRUCTURE
             | shared::NEURAL_SKIN_STRUCTURE | shared::NEURAL_HISTORY_STRENGTH
             | shared::PERF_HUD_ALPHA | shared::PERF_HUD_BACKGROUND | shared::PERF_HUD_SCALE | shared::HUD_SCALE | shared::LIGHT_BAR_BRIGHTNESS
-            | shared::HAPTICS_STRENGTH | shared::POPULATION | shared::MOUSE_SENSITIVITY | shared::AIM_SENSITIVITY => {
+            | shared::HAPTICS_STRENGTH | shared::POPULATION | shared::POPULATION_PEOPLE | shared::POPULATION_TRAFFIC | shared::POPULATION_PARKED
+            | shared::MOUSE_SENSITIVITY | shared::AIM_SENSITIVITY => {
                 let steps = match entry.key.as_str() {
                     shared::PERF_HUD_ALPHA => Shape::Slider { min: 0.1, max: 1.0, step: 0.05 },
                     shared::PERF_HUD_BACKGROUND => Shape::Slider { min: 0.0, max: 1.0, step: 0.05 },
@@ -420,8 +456,15 @@ fn entries(resolved: &Resolved, mut entries: Vec<Entry>, connectors: &[pengvin_l
                     shared::MOUSE_SENSITIVITY | shared::AIM_SENSITIVITY => Shape::Slider { min: 0.1, max: 3.0, step: 0.1 },
                     _ => entry.shape.clone(),
                 };
+                let title = &resolved.settings.title;
+                if settings::POPULATION_PARTS.contains(&entry.key.as_str()) && entry.value.is_none() {
+                    entry.value = Some(Choice::new(&title.population, "").value);
+                }
                 entry.value = entry.value.as_ref().map(graphics_ui::shortest);
                 entry.shape = percent_choices(&steps, entry.value.as_ref());
+                if entry.key == shared::POPULATION && title.population_custom() {
+                    entry.value = None;
+                }
                 match entry.key.as_str() {
                     shared::PERF_HUD_ALPHA => entry.help = en("Level default is 90% in Ultra, 100% otherwise."),
                     shared::PERF_HUD_BACKGROUND => entry.help = en("The figures stay as opaque as the overlay."),
@@ -619,6 +662,7 @@ pub fn unset_choice(key: &str) -> Option<&'static str> {
 fn label(entry: &Entry) -> String {
     let Some(value) = &entry.value else {
         return match entry.key.as_str() {
+            shared::POPULATION => en("Custom"),
             key => unset_choice(key).unwrap_or(en("Unset")),
         }
         .to_owned();
@@ -729,6 +773,9 @@ pub fn group_of<'a>(entries: &'a [Entry], key: &str) -> Option<(&'a str, bool)> 
     entries.iter().find(|entry| entry.key == key).map(|entry| (entry.group, entry.diagnostic))
 }
 
+/// What Auto is called on an NVIDIA card.
+pub const NVK_ON_NOUVEAU: &str = en("NVK on Nouveau");
+
 pub const RADV_MISSING: &str = en("Install Patched RADV in Graphics Components.");
 
 pub fn driver_refusal(loaded: &Loaded) -> Option<&'static str> {
@@ -782,7 +829,11 @@ pub fn checks(snapshot: &Snapshot) -> Vec<CheckItem> {
         }
     };
     let settings = &loaded.resolved.settings;
-    let unpick = if snapshot.driver_picks().is_some() { CheckAction::AutomaticDriver } else { CheckAction::None };
+    let unpick = match snapshot.driver_picks() {
+        Some(_) if snapshot.automatic_driver() == Some(NVK_ON_NOUVEAU) => CheckAction::NvkOnNouveau,
+        Some(_) => CheckAction::AutomaticDriver,
+        None => CheckAction::None,
+    };
     let problems: &[Failure] = loaded.plan.as_ref().err().map_or(&[], Vec::as_slice);
     let mut checks: Vec<CheckItem> = problems.iter().map(|problem| {
         if matches!(problem, Failure::Driver(_)) && let Some(version) = loaded.driver.outdated(settings) {
@@ -794,6 +845,13 @@ pub fn checks(snapshot: &Snapshot) -> Vec<CheckItem> {
             let mut item = check(settings::title("driver.vulkan"), en("Needs NVIDIA’s open kernel modules 620 or 621, not {version}.").to_owned(), Mark::Problem, unpick);
             item.detail_value = s(version);
             return item;
+        }
+        if matches!(problem, Failure::Driver(_)) && let Some(why) = loaded.driver.unfit_card(settings) {
+            return check(settings::title("driver.vulkan"), why.to_owned(), Mark::Problem, unpick);
+        }
+        if matches!(problem, Failure::Driver(_)) && loaded.driver.lacks_manifest(settings) {
+            let why = en("NVIDIA’s driver has no Vulkan file on this PC. Reinstall the driver.");
+            return check(settings::title("driver.vulkan"), why.to_owned(), Mark::Problem, CheckAction::None);
         }
         let (title, detail, action) = match problem {
             Failure::Game(_) => {
@@ -977,6 +1035,7 @@ pub fn checks(snapshot: &Snapshot) -> Vec<CheckItem> {
             None => {
                 let (driver, mark) = match loaded.nvk_on_nvidia {
                     true => (en("Experiment: NVK on NVIDIA’s kernel driver. Slower than on Nouveau so far."), Mark::Note),
+                    false if loaded.nvidia_waits => (en("Nouveau is running."), Mark::Note),
                     false => match loaded.preview.and_then(still_to_go) {
                         Some(left) => (left, Mark::Note),
                         None => driver(loaded.driver.family),
@@ -1058,7 +1117,6 @@ pub fn checks_mark(checks: &[CheckItem], ready: bool) -> Mark {
 /// What an NVIDIA card still needs, in the words of Home's `PreviewNote`.
 fn still_to_go(stage: Stage) -> Option<&'static str> {
     Some(match stage {
-        Stage::Nightly => en("Only on Nightly."),
         Stage::Card => en("Needs a GTX 16, RTX 20, RTX 30, RTX 40 or RTX 50 card."),
         Stage::Kernel => en("Needs Linux 7.2, 7.3 or 7.4."),
         Stage::Firmware => en("Your card needs newer firmware."),
@@ -1320,6 +1378,7 @@ pub fn needs(steps: &[Need]) -> String {
             Need::On(_) => wanted.push(title),
             Need::Upscaler(upscaler) => wanted.push(upscaler_name(upscaler).to_owned()),
             Need::AnyUpscaler(_) => wanted.push(said(en("an upscaler"), &[])),
+            Need::ExternalUpscaler(_) => wanted.push(said(en("an external upscaler"), &[])),
         }
     }
     if !wanted.is_empty() {
@@ -1331,7 +1390,9 @@ pub fn needs(steps: &[Need]) -> String {
 /// The button that makes the changes `steps` asks for.
 pub fn fix(steps: &[Need]) -> String {
     match steps {
-        [Need::Upscaler(upscaler) | Need::AnyUpscaler(upscaler)] => said(en("Use {upscaler}"), &[("upscaler", upscaler_name(*upscaler))]),
+        [Need::Upscaler(upscaler) | Need::AnyUpscaler(upscaler) | Need::ExternalUpscaler(upscaler)] => {
+            said(en("Use {upscaler}"), &[("upscaler", upscaler_name(*upscaler))])
+        }
         [Need::Off(_)] => said(en("Turn it off"), &[]),
         [Need::Higher(_)] => said(en("Raise it"), &[]),
         _ => said(en("Turn on"), &[]),
@@ -1850,6 +1911,7 @@ pub fn setting(entry: &Entry, section: &str, own: &Source) -> SettingItem {
         }),
         exact: s(typed_size.or(typed_color).unwrap_or_else(|| range.as_ref().zip(number).map(|(range, number)| range.shown(number)).unwrap_or_default())),
         unit: s(range.map(|range| range.unit).unwrap_or_default()),
+        led_by: s(if settings::POPULATION_PARTS.contains(&entry.key.as_str()) { shared::POPULATION } else { "" }),
     }
 }
 
@@ -1993,8 +2055,13 @@ pub fn running() -> String {
 }
 
 pub fn log_item(file: &logs::File) -> LogItem {
+    let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+    // "20261230-151042-62512" and ".kernel.log"; a name without a type has no tail.
+    let (stem, tail) = name.find('.').filter(|&at| at > 0).map_or((&name[..], ""), |at| name.split_at(at));
     LogItem {
-        name: s(file.path.file_name().unwrap_or_default().to_string_lossy()),
+        stem: s(stem),
+        tail: s(tail),
+        name: s(&name),
         path: s(file.path.to_string_lossy()),
         when: s(format!("{} · {}", ago(file.modified), bytes(file.size))),
         live: false,
@@ -2009,5 +2076,7 @@ pub fn live_item() -> LogItem {
         when: s(en("running")),
         live: true,
         large: false,
+        stem: s(""),
+        tail: s(""),
     }
 }

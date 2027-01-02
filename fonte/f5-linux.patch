@@ -1,8 +1,8 @@
 diff --git a/OptiScaler.ini b/OptiScaler.ini
-index 397734c8a4f280a5bc0900e395e6959aafa7926d..b3af8635254e8087034f2513ed1dc0cd306df14d 100644
+index 397734c8a4f280a5bc0900e395e6959aafa7926d..43f2ba6856225b9b2cf59966a8ace4465edcf0e6 100644
 --- a/OptiScaler.ini
 +++ b/OptiScaler.ini
-@@ -1033,10 +1033,15 @@ OverlayMenu=auto
+@@ -1033,14 +1033,23 @@ OverlayMenu=auto
  Scale=auto
  
  ; Main window size in pixels at menu scale 1.0, written by Save Settings
@@ -19,7 +19,15 @@ index 397734c8a4f280a5bc0900e395e6959aafa7926d..b3af8635254e8087034f2513ed1dc0cd
  ; Open the menu as the small Compact view instead of the full window
  ; true or false - Default (auto) is false
  CompactMenu=auto
-@@ -1053,7 +1058,7 @@ ThemeFullMenu=auto
+ 
++; Linux: View (Select, Share) held, then R3, on a controller opens and closes the menu
++; true or false - Default (auto) is true
++PadChord=auto
++
+ ; Look of the Compact view: the name of a folder in OptiScaler\themes (menu > Overlay & Look > Theme)
+ ; Default (auto) is the built-in Tech
+ CompactTheme=auto
+@@ -1053,7 +1062,7 @@ ThemeFullMenu=auto
  
  ; Last page open in the main window, written by Save Settings
  ; upscaler, framegen, image, framerate, overlay, input, misc, nr.f5low, nr.status, nr.options, nr.input, nr.output, nr.passes, nr.debug
@@ -28,7 +36,7 @@ index 397734c8a4f280a5bc0900e395e6959aafa7926d..b3af8635254e8087034f2513ed1dc0cd
  MenuPage=auto
  
  ; Menu language. auto and en are English (auto does not follow the Windows language); zh is Simplified Chinese,
-@@ -1229,14 +1234,14 @@ OverlaysUseTheme=auto
+@@ -1229,14 +1238,14 @@ OverlaysUseTheme=auto
  ; true or false - Default (auto) is false
  LightTheme=auto
  
@@ -46,7 +54,7 @@ index 397734c8a4f280a5bc0900e395e6959aafa7926d..b3af8635254e8087034f2513ed1dc0cd
  AccentColorR=auto
  AccentColorG=auto
  AccentColorB=auto
-@@ -2503,6 +2508,11 @@ SuperiorDirectSrSharpness=auto
+@@ -2503,6 +2512,11 @@ SuperiorDirectSrSharpness=auto
  ; Direct DLSS SR: optional lift of the game's own fine detail on top. 0 to 1, 0 = off.
  ; Default (auto) is 0.0
  SuperiorNativeDetail=auto
@@ -58,11 +66,39 @@ index 397734c8a4f280a5bc0900e395e6959aafa7926d..b3af8635254e8087034f2513ed1dc0cd
  
  ; The linear value the encode maps to display white, which belongs to the game's exposure rather than to
  ; any fixed number: measured frame means in one game ranged from 0.065 to 185. Left automatic, it is
+@@ -2531,6 +2545,11 @@ WorkingScale=auto
+ ; No effect while NR runs before SR. true or false - Default (auto) is false
+ ModelResolutionAuto=auto
+ 
++; Linux: the FPS to hold, counted on the game's own frames (without frame generation's). While the game is slower, NR
++; works at 85% and then 70% of WorkingScale; it goes back up when there is room. ModelResolutionAuto has no effect then.
++; 24 to 165, or 0 to leave the size alone - Default (auto) is 0
++TargetFps=auto
++
+ ; Compress screen edges: NR works on a smaller picture. The middle of the frame stays 1:1 (sharp) and the edges are
+ ; squeezed into the rest of the space, then the answer is stretched back. Costs less GPU time at the price of some
+ ; softness at the edges. The model resolution above still applies to the whole picture. The packed picture is rounded
+@@ -2729,6 +2748,7 @@ DetailReuseMaxDropped=auto
+ ; flagged itself, and the picture is left as it is. 2 also acts: Reuse detail between frames drops the moved detail on
+ ; the cut frame, and NR starts its history over when the answer arrives, a few frames later, unless the game reset
+ ; it. 0 = nothing runs.
++; On Linux the default is 2, and the answer is acted on as soon as the card has written it, usually 1 to 3 frames later.
+ ; 0, 1 or 2 - Default (auto) is 1
+ SceneCut=auto
+ 
 diff --git a/OptiScaler/Config.cpp b/OptiScaler/Config.cpp
-index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de172e5c5195 100644
+index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..654daff3fe574d6de7e8720e9c7adea0d19f43ec 100644
 --- a/OptiScaler/Config.cpp
 +++ b/OptiScaler/Config.cpp
-@@ -668,6 +668,9 @@ bool Config::Reload(std::filesystem::path iniPath)
+@@ -1,4 +1,7 @@
+ #include "pch.h"
++#ifdef F5_LINUX
++#include "f5_pace.h"
++#endif
+ 
+ #include "Config.h"
+ #include <misc/GpuMemTally.h>
+@@ -668,7 +671,13 @@ bool Config::Reload(std::filesystem::path iniPath)
              if (auto setting = readFloat("Menu", "MenuHeight"); setting.has_value())
                  MenuHeight.set_from_config(std::clamp(setting.value(), 100.0f, 8000.0f));
  
@@ -70,9 +106,13 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
 +                MenuLayout.set_from_config(setting);
 +
              CompactMenu.set_from_config(readBool("Menu", "CompactMenu"));
++#ifdef F5_LINUX
++            MenuPadChord.set_from_config(readBool("Menu", "PadChord"));
++#endif
  
              // A folder name only: an ini from someone else must not point the menu at another path
-@@ -681,7 +684,7 @@ bool Config::Reload(std::filesystem::path iniPath)
+             auto compactTheme = readString("Menu", "CompactTheme");
+@@ -681,7 +690,7 @@ bool Config::Reload(std::filesystem::path iniPath)
  
              MenuPage.set_from_config(readString("Menu", "MenuPage", true));
              Language.set_from_config(readString("Menu", "Language", true));
@@ -81,7 +121,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
              LogMissingText.set_from_config(readBool("Menu", "LogMissingText"));
  
              // Don't enable again if set false because of Linux issue
-@@ -1256,6 +1259,10 @@ void Config::ReadDlssNr()
+@@ -1256,6 +1265,10 @@ void Config::ReadDlssNr()
                  }));
      DlssNrFinishedGpuWait.set_from_config(readUInt("DlssNr", "FinishedGpuWait"));
      DlssNrDeferredDlss.set_from_config(readBool("DlssNr", "DeferredDLSS"));
@@ -92,7 +132,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
      DlssNrMultiViewScreens.set_from_config(readUInt("DlssNr", "MultiViewScreens"));
      DlssNrSecondaryFeatures.set_from_config(readUInt("DlssNr", "SecondaryFeatures"));
      // ResidualFG and ResidualFGApproxCamera are no longer read: NR every second frame through NVIDIA Frame
-@@ -1372,6 +1379,7 @@ void Config::ReadDlssNr()
+@@ -1372,6 +1385,7 @@ void Config::ReadDlssNr()
      DlssNrSuperiorDirectSrSharpness.set_from_config(readFloat("DlssNr", "SuperiorDirectSrSharpness"));
      DlssNrSuperiorNativeDetail.set_from_config(readFloat("DlssNr", "SuperiorNativeDetail"));
      DlssNrSuperiorAtNative.set_from_config(readBool("DlssNr", "SuperiorAtNative"));
@@ -100,20 +140,23 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
  
      DlssNrWhitePointFromExposure.set_from_config(readBool("DlssNr", "WhitePointFromExposure"));
      DlssNrProbeD3D11.set_from_config(readBool("DlssNr", "ProbeD3D11"));
-@@ -1521,6 +1529,12 @@ void Config::ReadDlssNr()
+@@ -1521,6 +1535,15 @@ void Config::ReadDlssNr()
      DlssNrKernelSet.set_from_config(readString("DlssNr", "KernelSet"));
      DlssNrKernelRegEditing.set_from_config(readBool("DlssNr", "KernelRegEditing"));
      DlssNrIntensity.set_from_config(readFloat("DlssNr", "Intensity"));
 +#ifdef F5_LINUX
 +    DlssNrStability.set_from_config(readFloat("DlssNr", "Stability"));
 +    DlssNrMemory.set_from_config(readFloat("DlssNr", "Memory"));
++    DlssNrTargetFps.set_from_config(readFloat("DlssNr", "TargetFps"));
++    if (const float fps = DlssNrTargetFps.value_or_default(); fps != 0.0f)
++        DlssNrTargetFps = fps > 0.0f ? std::clamp(fps, F5Pace::kLeast, F5Pace::kMost) : 0.0f; // also what is no number
 +    DlssNrSkinTexture.set_from_config(readFloat("DlssNr", "SkinTexture"));
 +    DlssNrSkinShade.set_from_config(readFloat("DlssNr", "SkinShade"));
 +#endif
      DlssNrStyle.set_from_config(readUInt("DlssNr", "Style"));
      DlssNrPass2Preset.set_from_config(readUInt("DlssNr", "Pass2Preset"));
      DlssNrPass2Style.set_from_config(readUInt("DlssNr", "Pass2Style"));
-@@ -1708,6 +1722,8 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
+@@ -1708,6 +1731,8 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
      out.SetValue("DlssNr", "SuperiorNativeDetail",
                   GetFloatValue(c.DlssNrSuperiorNativeDetail.value_for_config()).c_str());
      out.SetValue("DlssNr", "SuperiorAtNative", GetBoolValue(c.DlssNrSuperiorAtNative.value_for_config()).c_str());
@@ -122,20 +165,21 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
  
      out.SetValue("DlssNr", "ProbeD3D11",
                   GetBoolValue(c.DlssNrProbeD3D11.value_for_config()).c_str());
-@@ -1864,6 +1880,12 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
+@@ -1864,6 +1889,13 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
      out.SetValue("DlssNr", "KernelSet", c.DlssNrKernelSet.value_for_config_or("").c_str());
      out.SetValue("DlssNr", "KernelRegEditing", GetBoolValue(c.DlssNrKernelRegEditing.value_for_config()).c_str());
      out.SetValue("DlssNr", "Intensity", GetFloatValue(c.DlssNrIntensity.value_for_config()).c_str());
 +#ifdef F5_LINUX
 +    out.SetValue("DlssNr", "Stability", GetFloatValue(c.DlssNrStability.value_for_config()).c_str());
 +    out.SetValue("DlssNr", "Memory", GetFloatValue(c.DlssNrMemory.value_for_config()).c_str());
++    out.SetValue("DlssNr", "TargetFps", GetFloatValue(c.DlssNrTargetFps.value_for_config()).c_str());
 +    out.SetValue("DlssNr", "SkinTexture", GetFloatValue(c.DlssNrSkinTexture.value_for_config()).c_str());
 +    out.SetValue("DlssNr", "SkinShade", GetFloatValue(c.DlssNrSkinShade.value_for_config()).c_str());
 +#endif
      out.SetValue("DlssNr", "Style", GetIntValue(c.DlssNrStyle.value_for_config()).c_str());
      out.SetValue("DlssNr", "Pass2Preset",
                   GetIntValue(c.DlssNrPass2Preset.value_for_config()).c_str());
-@@ -2166,12 +2188,24 @@ void Config::RevertDlssNrToSaved()
+@@ -2166,12 +2198,24 @@ void Config::RevertDlssNrToSaved()
  // Sets every kept setting from the section: cleared first, since set_from_config fills only an empty setting, so a
  // key the section does not have ends at its default and a profile gives the same picture whatever was set before.
  // Returns how many kept settings ended at their default.
@@ -160,7 +204,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
          NR_PROFILE_FIELD("FinishedPicture", DlssNrFinishedPicture),
          NR_PROFILE_FIELD("MotionSource", DlssNrMotionSourceOptical),
          NR_PROFILE_FIELD("Precision", DlssNrPrecision),
-@@ -2190,6 +2224,7 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
+@@ -2190,6 +2234,7 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
          NR_PROFILE_FIELD("SuperiorDirectSrSharpness", DlssNrSuperiorDirectSrSharpness),
          NR_PROFILE_FIELD("SuperiorNativeDetail", DlssNrSuperiorNativeDetail),
          NR_PROFILE_FIELD("SuperiorAtNative", DlssNrSuperiorAtNative),
@@ -168,12 +212,15 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
          NR_PROFILE_FIELD("ScalingDownscaler", DlssNrScalingDownscaler),
          NR_PROFILE_FIELD("VitEvery", DlssNrVitEvery),
          NR_PROFILE_FIELD("VitEveryPlain", DlssNrVitEveryPlain),
-@@ -2938,12 +2973,13 @@ bool Config::SaveIni()
+@@ -2938,12 +2983,16 @@ bool Config::SaveIni()
          ini.SetValue("Menu", "Scale", GetFloatValue(Instance()->MenuScale).c_str());
          ini.SetValue("Menu", "MenuWidth", GetFloatValue(Instance()->MenuWidth.value_for_config()).c_str());
          ini.SetValue("Menu", "MenuHeight", GetFloatValue(Instance()->MenuHeight.value_for_config()).c_str());
 +        ini.SetValue("Menu", "MenuLayout", Instance()->MenuLayout.value_for_config_or("auto").c_str());
          ini.SetValue("Menu", "CompactMenu", GetBoolValue(Instance()->CompactMenu.value_for_config()).c_str());
++#ifdef F5_LINUX
++        ini.SetValue("Menu", "PadChord", GetBoolValue(Instance()->MenuPadChord.value_for_config()).c_str());
++#endif
          ini.SetValue("Menu", "CompactTheme", Instance()->CompactTheme.value_for_config_or("auto").c_str());
          ini.SetValue("Menu", "ThemeFullMenu", GetBoolValue(Instance()->ThemeFullMenu.value_for_config()).c_str());
          ini.SetValue("Menu", "MenuPage", Instance()->MenuPage.value_for_config_or("auto").c_str());
@@ -183,7 +230,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
          ini.SetValue("Menu", "LogMissingText", GetBoolValue(Instance()->LogMissingText.value_for_config()).c_str());
          ini.SetValue("Menu", "OverlayMenu", GetBoolValue(Instance()->OverlayMenu.value_for_config()).c_str());
  
-@@ -3348,7 +3384,7 @@ bool Config::SaveIni()
+@@ -3348,7 +3397,7 @@ bool Config::SaveIni()
  
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
  
@@ -192,7 +239,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
          return false;
  
      savedDlssNr = DlssNrSnapshot();
-@@ -3366,7 +3402,7 @@ bool Config::SaveXeFG()
+@@ -3366,7 +3415,7 @@ bool Config::SaveXeFG()
      auto pathWStr = absoluteFileName.wstring();
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(pathWStr));
  
@@ -201,7 +248,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
  }
  
  std::optional<std::string> Config::GetRawValue(const char* section, const char* key)
-@@ -3398,7 +3434,7 @@ bool Config::SaveRawValues()
+@@ -3398,7 +3447,7 @@ bool Config::SaveRawValues()
  
      LOG_INFO("Trying to save ini to: {0}", wstring_to_string(absoluteFileName.wstring()));
  
@@ -211,7 +258,7 @@ index d77c64e21851822cc2bf9ad0cda8ac15476b4a81..8cb432df17d87604abca02386074de17
  
  void Config::CheckUpscalerFiles()
 diff --git a/OptiScaler/Config.h b/OptiScaler/Config.h
-index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1920efaf8 100644
+index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..b4526841b71d76699121f21181f5887594497fbf 100644
 --- a/OptiScaler/Config.h
 +++ b/OptiScaler/Config.h
 @@ -300,7 +300,11 @@ class Config
@@ -226,20 +273,33 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1
      // Run the NR pass on the upscaler's colour input, at render resolution, immediately before SR.
      // Off preserves the v0.2.0 post-upscale placement. Ray Reconstruction already denoises the frame
      // before either NR seam runs, so this has no effect while RR is active -- RR always forces
-@@ -410,6 +414,12 @@ class Config
+@@ -381,7 +385,11 @@ class Config
+     // is untouched), 2 also acted on (Reuse detail drops the moved detail on the cut frame, and the model resets when
+     // the answer arrives, a few frames later). 1 by default until in-game counts show how often games leave cuts
+     // unflagged and that nothing else reads as one.
++#ifdef F5_LINUX
++    CustomOptional<uint32_t> DlssNrSceneCut { 2 };
++#else
+     CustomOptional<uint32_t> DlssNrSceneCut { 1 };
++#endif
+     // Edit cache (dlssnr/DlssNrEditCache.h, shaders/dlssnr/DlssNr_EditCache.inl): run the model one frame in N and show
+     // its last answer, carried along the game's vectors, in between. D3D12, NR after SR only; not together with
+     // DetailReuse (the menu's Reuse detail offers one or the other). Experimental, off by default.
+@@ -410,6 +418,13 @@ class Config
      // still runs when chosen.
      CustomOptional<bool> DlssNrKernelRegEditing { false };
      CustomOptional<float> DlssNrIntensity { 1.0f };
 +#ifdef F5_LINUX
 +    CustomOptional<float> DlssNrStability { 0.6f }; // linux/steady.comp
 +    CustomOptional<float> DlssNrMemory { 0.85f };   // linux/model/frame.comp, gain
++    CustomOptional<float> DlssNrTargetFps { 0.0f }; // linux/f5_pace.h; 0: off
 +    CustomOptional<float> DlssNrSkinTexture { 1.0f }; // linux/model/frame.comp
 +    CustomOptional<float> DlssNrSkinShade { 1.0f };   // linux/model/frame.comp, calm
 +#endif
      // 0 default (standard), 1 natural, 2 cinematic -- the model's own processing profiles.
      CustomOptional<uint32_t> DlssNrStyle { 0 };
      // Optional per-pass model profiles. Pass 1 uses Preset/Style above; an absent override inherits
-@@ -606,6 +616,9 @@ class Config
+@@ -606,6 +621,9 @@ class Config
      // Superior Scaling's private DLSS also steadies NR at 100% Model resolution and above (above: on the answer after
      // it is averaged back to native). Off = the private DLSS runs only below 100%, as before 0.1.39.
      CustomOptional<bool> DlssNrSuperiorAtNative { true };
@@ -249,7 +309,7 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1
  
      // Measure the white point from the frame instead of taking it from the slider. On a frame the
      // game already tone mapped there is nothing to measure and this has no effect.
-@@ -646,7 +659,11 @@ class Config
+@@ -646,7 +664,11 @@ class Config
      // run there yet): read a skin score per token from inside NVIDIA's Neural Rendering model while it runs
      // (dlssnr/ModelTap.h). Read once at start; the menu's checkbox "Read skin from the model" sets it and a restart
      // applies it. Off by default.
@@ -261,7 +321,7 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1
      // The model tap's reader tries any model whose launches pass its structural checks (default), tagged "unverified
      // model" when it is not on the table of tested ones or has other weights; false reads only tested models with the
      // stock weights, as before. Read once at start.
-@@ -1183,6 +1200,7 @@ class Config
+@@ -1183,9 +1205,13 @@ class Config
      CustomOptional<float, NoDefault> MenuScale;
      CustomOptional<float, NoDefault> MenuWidth; // Main window size in pixels at Menu Scale 1.0
      CustomOptional<float, NoDefault> MenuHeight;
@@ -269,7 +329,13 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1
      CustomOptional<bool> CompactMenu { false };
      CustomOptional<std::string, NoDefault> CompactTheme; // folder in OptiScaler\themes; none = built-in Tech
      CustomOptional<bool> ThemeFullMenu { false };        // the full menu takes the Compact view theme's colours too
-@@ -1227,11 +1245,11 @@ class Config
++#ifdef F5_LINUX
++    CustomOptional<bool> MenuPadChord { true }; // View + R3 on a controller opens the menu (linux/f5_chord.h)
++#endif
+     CustomOptional<std::string, NoDefault> MenuPage; // Last page open in the main window, see menu/MenuPages.h
+     // Menu language: auto and en are English, zh is Simplified Chinese (menu/i18n.cpp)
+     CustomOptional<std::string> Language { "auto" };
+@@ -1227,11 +1253,11 @@ class Config
      CustomOptional<std::wstring, NoDefault> TTFFontPath;
      CustomOptional<int> FGShortcutKey { VK_END };
      CustomOptional<bool> LightTheme { false };
@@ -285,7 +351,7 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1
      CustomOptional<float> MenuBGColorR { 0.0f };
      CustomOptional<float> MenuBGColorG { 0.0f };
      CustomOptional<float> MenuBGColorB { 0.0f };
-@@ -1641,8 +1659,10 @@ class Config
+@@ -1641,8 +1667,10 @@ class Config
      bool SaveDlssNrProfile(const std::filesystem::path& path, std::string& error);
      bool LoadDlssNrProfile(const std::filesystem::path& path, std::string& error, std::string& note);
      void RevertDlssNrToSaved();
@@ -296,7 +362,7 @@ index b57cc36b93f78586bbc5c946d9f01c0d30b0051f..3dc7d9f3d4bc855d68b2b46869ab41e1
      static std::optional<DlssNrProfiles::File> ReadDlssNrProfile(const std::filesystem::path& path);
      bool SaveXeFG();
  
-@@ -1684,7 +1704,6 @@ class Config
+@@ -1684,7 +1712,6 @@ class Config
      bool Reload(std::filesystem::path iniPath);
      void ReadDlssNr();
      void ReadDlssNrWeightsSets();
@@ -346,7 +412,7 @@ index 1beb28e17b16b9cfeb1bd83f79e1e0d3521de3ef..bf3d7e86cf4ef6681d57d9efd579d004
  
  #define VK_USE_PLATFORM_WIN32_KHR
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
-index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c845a3ae09b 100644
+index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..a893f2c8259fa67a83b4876f1f617b0116106a2d 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 +++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.cpp
 @@ -2,6 +2,11 @@
@@ -468,7 +534,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  // The ring of host-visible buffers the meter's grid is copied into, created once and mapped for
  // good. HOST_COHERENT so the read needs no invalidate; it is universally available for a buffer this
  // small and the alternative is a vkInvalidateMappedMemoryRanges on a path that runs every frame.
-@@ -611,6 +662,19 @@ bool LoadForwarder()
+@@ -611,6 +662,23 @@ bool LoadForwarder()
      if (g_vk.forwarder != nullptr)
          return g_vk.init != nullptr && g_vk.create != nullptr && g_vk.evaluate != nullptr;
  
@@ -482,13 +548,17 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
 +    g_vk.release = dlssnr_vk_release;
 +    g_vk.shutdown = dlssnr_vk_shutdown;
 +    g_vk.forget = dlssnr_vk_forget;
++    g_vk.weightsSelect.select2 = dlssnr_weights_select2;
++    g_vk.weightsTakeLog = dlssnr_weights_take_log;
++    DlssNr::Weights::g_outcomeFn = dlssnr_weights_outcome;
++    DlssNr::Weights::g_forwarderLoaded = DlssNr::Weights::g_selectAvailable = true;
 +    return true;
 +#endif
 +
      auto path = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx.dll_dlssnr.dll");
  
      if (!path.has_value())
-@@ -723,6 +787,14 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
+@@ -723,6 +791,14 @@ unsigned int GameCreateFlags(NVSDK_NGX_Parameter* params)
  
  std::optional<std::filesystem::path> FindSnippet()
  {
@@ -503,7 +573,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      auto snippet = Util::FindFilePath(Util::DllPath().remove_filename(), "nvngx_dlssnr.dll");
  
      if (!snippet.has_value())
-@@ -735,7 +807,11 @@ std::optional<std::filesystem::path> FindSnippet()
+@@ -735,7 +811,11 @@ std::optional<std::filesystem::path> FindSnippet()
  #include "DlssNr_DetailReuse_Vk.inl"
  #include "DlssNr_Spatial_Vk.inl"
  #include "DlssNr_Superior_Vk.inl"
@@ -515,7 +585,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  #include "DlssNr_SceneCut_Vk.inl"
  
  // The game's depth for the resolve's depth fade (shaders/dlssnr/DlssNr_DepthFade.h). Read as a sampled image in
-@@ -811,10 +887,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
+@@ -811,10 +891,24 @@ void ReleaseNrObjects(); // below, with ShutdownVk
  // model stays (g_vk.feature is released only with the device or on Retry/off), but NR runs on the bridge's D3D12
  // device, and the menu has to show that route's controls. That is told by the seam going quiet WHILE a bridge is up; a
  // native Vulkan game that stops calling DLSS for a while (a menu, a loading screen) has no bridge and stays native.
@@ -540,7 +610,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
      // With Finished Picture on and NR enabled, NR on a Vulkan game is the D3D12 engine on the private device
      // (native/NativeDriverVk.cpp); a Vulkan model that is still alive (released after the off delay) is not what runs,
-@@ -897,6 +987,23 @@ DetailReuseInfo DetailReuseStatusVk() { return DetailReuseVk::Published(); }
+@@ -897,6 +991,23 @@ DetailReuseInfo DetailReuseStatusVk() { return DetailReuseVk::Published(); }
  Spatial::Published EdgeCompressionStatusVk() { return EdgeCompressionVk::Published(); }
  
  std::string SuperiorStatusVk() { return SuperiorVk::Status(); }
@@ -564,19 +634,67 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
  bool SuperiorSrUnavailableVk() { return SuperiorVk::Private::srUnavailable.load(); }
  
-@@ -1047,6 +1154,11 @@ static void NoteOnVk()
+@@ -1047,6 +1158,59 @@ static void NoteOnVk()
      g_vkOffReleaseTried = false;
  }
  
 +#ifdef F5_LINUX
 +static float g_hostWhite = 1.0f;
 +static std::atomic<float> g_appliedWorkScale { 1.0f };
++static bool g_cutRan = false;
++bool DlssNr::CutRanVk() { return std::exchange(g_cutRan, false); }
++static F5Pace::Pace g_pace; // the recording thread's
++static std::mutex g_paceLock;
++static DlssNr::PaceInfo g_paceSaid;
++DlssNr::PaceInfo DlssNr::PaceVk()
++{
++    std::lock_guard lock(g_paceLock);
++    return g_paceSaid;
++}
++void DlssNr::PaceFrameVk()
++{
++    static std::chrono::steady_clock::time_point last;
++    const auto now = std::chrono::steady_clock::now();
++    const double ms = std::chrono::duration<double, std::milli>(now - last).count();
++    last = now;
++    const int was = g_pace.Level();
++    g_pace.Frame(std::chrono::duration<double>(now.time_since_epoch()).count(), ms);
++    std::lock_guard lock(g_paceLock);
++    if (g_pace.Level() != was)
++        LOG_INFO("target {:.0f} FPS: {:.1f} now, Neural Rendering goes from {:.0f}% to {:.0f}% of the picture", g_paceSaid.target,
++                 g_pace.Fps(), g_paceSaid.scale * 100.0f, g_pace.Scale() * 100.0f);
++    g_paceSaid.state = g_pace.Now();
++    g_paceSaid.scale = g_pace.Scale();
++    g_paceSaid.fps = g_pace.Fps();
++    g_paceSaid.changes = g_pace.Changes();
++}
++// The part of the picture to work at now. What was measured and built for another picture, Preset or place is of no use.
++static float PacedScale(const Config& cfg, float chosen, uint32_t width, uint32_t height, bool beforeSr)
++{
++    const float target = cfg.DlssNrTargetFps.value_or_default();
++    const unsigned passes = std::clamp(cfg.DlssNrPasses.value_or_default(), 1u, DlssNr::MaxPassCount);
++    std::vector<float> built { target > 0.0f ? 1.0f : 0.0f, chosen, (float) width, (float) height, (float) beforeSr, (float) passes };
++    for (unsigned pass = 0; pass < passes; ++pass)
++        built.push_back((float) Profiles::PassPreset(cfg, pass));
++    static std::vector<float> last;
++    if (built != last)
++    {
++        last = std::move(built);
++        g_pace = {};
++        F5Host::DropKept();
++    }
++    g_pace.Configure(target, chosen, F5Amd::On());
++    F5Host::KeepNetworks(target > 0.0f ? passes * (F5Amd::On() ? 1 : 2) : 0);
++    std::lock_guard lock(g_paceLock);
++    g_paceSaid = { g_pace.Now(), g_pace.Scale(), chosen, target, g_pace.Fps(), g_pace.Changes() };
++    return g_pace.Scale();
++}
 +int DlssNr::CurrentModelResolutionPercent() { return (int) std::lround(g_appliedWorkScale.load() * 100.0f); }
 +#endif
  static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* params, VkInstance instance,
                               VkPhysicalDevice physicalDevice, VkDevice device, bool beforeSr, bool rayReconstruction,
                               bool& applied, bool* handled = nullptr)
-@@ -1054,7 +1166,13 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1054,7 +1218,13 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      applied = false;
      auto& cfg = *Config::Instance();
  
@@ -591,7 +709,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      {
          static bool warnedDeferred = false;
          if (!warnedDeferred)
-@@ -1070,6 +1188,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1070,6 +1240,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          return;
      }
@@ -599,7 +717,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
      ++g_vkSeamCalls;
      // The native Vulkan path is the one running NR (menu: IsRunningVk); it stays so while NR is switched off, until the
-@@ -1082,7 +1201,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1082,7 +1253,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          return;
      }
  
@@ -608,14 +726,16 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      {
          // The native Vulkan model, and Superior Vulkan, may have been built before Finished Picture was switched on:
          // they are not used any more, so they go after the usual off delay (not NoteOnVk: this is the "not running"
-@@ -1410,7 +1529,27 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1410,7 +1581,35 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      // Above 1 the model supersamples (up to 2x): the proxy is enlarged, the model runs above native,
      // and superDown averages the answer back. Vulkan matches the D3D12 cap.
      float workScale = cfg.DlssNrWorkingScale.value_or_default();
 +#ifdef F5_LINUX
 +    // Auto (post-SR only), as D3D12: the upscaler's own render-to-output ratio. Followed once it has moved and stayed,
 +    // since every size is a new network and a title with a dynamic resolution moves it all the time.
-+    if (!beforeSr && cfg.DlssNrModelResolutionAuto.value_or_default() && renderWidth && renderHeight && outputWidth && outputHeight)
++    // The target FPS, when there is one, decides in its place.
++    const bool paced = cfg.DlssNrTargetFps.value_or_default() > 0.0f;
++    if (!paced && !beforeSr && cfg.DlssNrModelResolutionAuto.value_or_default() && renderWidth && renderHeight && outputWidth && outputHeight)
 +    {
 +        static float held = 0.0f;
 +        static unsigned away = 0;
@@ -631,12 +751,18 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
 +#endif
      workScale = std::isfinite(workScale) ? std::clamp(workScale, 0.25f, 2.0f) : 1.0f;
 +#ifdef F5_LINUX
++    if (g_vk.device != device) // as below, and before PacedScale: it lets go of kept networks, which a dead device's must not be destroyed for
++    {
++        ShutdownVk(false);
++        g_vk.device = device;
++    }
++    workScale = PacedScale(cfg, workScale, width, height, beforeSr);
 +    g_appliedWorkScale = workScale;
 +#endif
      const uint32_t workWidth = std::max(1u, (uint32_t) (width * workScale + 0.5f));
      const uint32_t workHeight = std::max(1u, (uint32_t) (height * workScale + 0.5f));
      const bool reduced = workWidth != width || workHeight != height;
-@@ -1452,7 +1591,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1452,7 +1651,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          if (!snippet.has_value())
          {
@@ -648,7 +774,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
              return;
          }
  
-@@ -1566,15 +1709,27 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1566,15 +1769,27 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
      // Resize. The feature is built for a size and has to be rebuilt when the frame OR the working
      // size changes -- moving the slider is a rebuild, which is why it is compared here.
@@ -676,7 +802,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      if (g_vk.width != width || g_vk.height != height || g_vk.workWidth != modelWidth ||
          g_vk.workHeight != modelHeight || g_vk.beforeSr != beforeSr ||
          g_vk.rayReconstruction != rayReconstruction || profileChanged ||
-@@ -1609,8 +1764,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1609,8 +1824,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          g_vk.lutScratchFailed = false;
          DestroyImage(g_vk.styled); // recreated at the model picture's size when an input style still wants it
          DestroyImage(g_vk.styledB);
@@ -694,7 +820,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
          // The meter is a fixed 64x64 whatever the frame is, so it is only built the once -- but it is
          // built alongside the rest so that a failure here is caught by the same check.
-@@ -1634,6 +1797,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1634,6 +1857,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          DestroyImage(g_vk.proxySmall);
          DestroyImage(g_vk.outputNative);
@@ -704,7 +830,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
          // output is the model's target, so it is the working size. proxy and keep are full: proxy is
          // the source the downsample reads, keep is the untouched frame the resolve composites onto.
-@@ -1644,6 +1810,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1644,6 +1870,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          // averages into Compress screen edges' own native pair.
          EdgeCompressionVk::DestroyImages();
  
@@ -715,7 +841,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          const bool ok = CreateImage(g_vk.output, modelWidth, modelHeight, working, true) &&
                          (passes == 1 || CreateImage(g_vk.scratch, modelWidth, modelHeight, working, true)) &&
                          CreateImage(g_vk.proxy, width, height, working, true) &&
-@@ -1661,6 +1831,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1661,6 +1891,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
              Fail("the pass could not allocate its own surfaces");
              return;
          }
@@ -723,8 +849,15 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
          g_vk.width = width;
          g_vk.height = height;
-@@ -1707,6 +1878,41 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1704,9 +1935,48 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+         LOG_INFO("DLSS-NR Vulkan: pass {} built at {}x{} (frame {}x{}, {} SR)", pass + 1,
+                  modelWidth, modelHeight, width, height, beforeSr ? "before" : "after");
++#ifdef F5_LINUX
++        created |= !F5Host::TookKept(); // a kept one has run before: no upload to wait for
++#else
          created = true;
++#endif
          g_vk.reset = true;
      }
 +#ifdef F5_LINUX
@@ -765,7 +898,20 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      // NGX creation may record GPU uploads. Do not evaluate until a subsequent submission,
      // just as on D3D12. Leave this warm-up frame clean instead of evaluating unready weights.
      if (created)
-@@ -1896,8 +2102,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1757,7 +2027,12 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+ 
+     // A scene cut the game did not flag, found a few evaluates ago (DlssNr_SceneCut_Vk.inl; [DlssNr] SceneCut=2 only)
+     if (SceneCutVk::Begin(cfg, gameAskedReset))
++    {
+         g_vk.reset = true;
++#ifdef F5_LINUX
++        g_cutRan = true;
++#endif
++    }
+ 
+     // Both have to agree. A game can set the HDR flag on a buffer that cannot hold open-ended light,
+     // and encoding an already tone-mapped frame a second time looks washed out and banded.
+@@ -1896,8 +2171,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const auto anchors = DlssNrTrim::Parse(cfg.DlssNrGameExposureTrimAnchors.value_or_default());
          const float trim = DlssNrTrim::TrimForKey(anchorKey, cfg.DlssNrWhitePointTrim.value_or_default(), anchors,
                                                    cfg.DlssNrGameExposureTrimPreview.value_or_default());
@@ -776,7 +922,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      }
      else if (requestedWhitePointSource == 3 && (g_vk.autoExposureValue > 1e-8f || g_vk.foundBaseWhitePoint > 0.0f))
      {
-@@ -1912,8 +2118,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1912,8 +2187,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const auto anchors = DlssNrTrim::Parse(cfg.DlssNrAutoExposureTrimAnchors.value_or_default());
          const float trim = DlssNrTrim::TrimForKey(baseWhitePoint, DlssNr::AutoTrimEffective(cfg),
                                                    anchors, cfg.DlssNrAutoExposureTrimPreview.value_or_default());
@@ -787,7 +933,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      }
  
      if (displayWhite)
-@@ -1923,6 +2129,21 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1923,6 +2198,21 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          debugWhitePoint = whitePoint;
      }
  
@@ -809,7 +955,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      static bool saidEncoding = false;
      static uint32_t saidSetting = 0;
  
-@@ -1952,6 +2173,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -1952,6 +2242,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      encode.TransferStrength = cfg.DlssNrTransferStrength.value_or_default();
      encode.SkinProtection = cfg.DlssNrSkinProtection.value_or_default();
      encode.ShowSkinMask = cfg.DlssNrShowSkinMask.value_or_default();
@@ -826,7 +972,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      encode.SkinDetail = SkinStrength(cfg.DlssNrSkinDetail.value_or_default());
      encode.SkinColour =
          cfg.DlssNrSkinToneEnabled.value_or_default() ? SkinStrength(cfg.DlssNrSkinColour.value_or_default()) : 0.0f;
-@@ -2256,6 +2487,59 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2256,6 +2556,59 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      // transitioned or written here -- only read, in the layout it arrived in. Skipped entirely without a LutFile.
      VkImageView encodeSource = colour->Resource.ImageViewInfo.ImageView;
      VkImageLayout encodeSourceLayout = beforeSr ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
@@ -886,7 +1032,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      {
          const std::string lutPath = cfg.DlssNrLutFile.value_or_default();
  
-@@ -2319,7 +2603,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2319,7 +2672,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                          if (liveExposureView == VK_NULL_HANDLE)
                              lutConstants.UseGameExposure = lutConstants.UseExposureWhitePoint = 0u;
  
@@ -895,7 +1041,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
                                                          encodeSourceLayout, g_vk.lutScratch.view, lutConstants,
                                                          liveExposureView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                      }
-@@ -2384,6 +2668,17 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2384,6 +2737,17 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      // [DlssNr] SuperiorAtNative, as D3D12 (DlssNr_Dx12.cpp): the private DLSS at 100% and above. Above 100% it works at
      // native, on the pair after the supersample down-leg, while the model keeps its supersampled raster and its
      // ordinary guides; Superior's own raster (images, matched guides, the private DLSS) is then the frame's.
@@ -913,7 +1059,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      const bool superiorAtNativeWanted = DlssNr::SuperiorScaling::Enabled(cfg) &&
                                          DlssNr::SuperiorScaling::StabilizeAtNative(
                                              cfg.DlssNrSuperiorAtNative.value_or_default(), workScale, spatial,
-@@ -2391,6 +2686,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2391,6 +2755,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                                              // (VkRule Packed), so not with it at native either
                                              false, cfg.DlssNrSuperiorScalingPreset.value_or_default(),
                                              SuperiorVk::Private::srUnavailable || SuperiorVk::Private::privateBroken);
@@ -921,7 +1067,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      // Above 100% Superior needs the ordinary down-leg to average the supersampled answer to native. Its scaler and the
      // native image are made here when they can be, so that where the down-leg cannot run this is known before anything
      // of Superior's is decided or recorded (status, history, guides), not after.
-@@ -2404,7 +2700,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2404,7 +2769,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                  std::make_unique<OS_Vk>("DLSS-NR VK supersample down", device, physicalDevice, false, downScaler);
          // (a changed scaler is rebuilt by the up-leg below, which cannot fail the way this can)
          downLegReady =
@@ -931,7 +1077,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      }
      const bool superiorAtNative = superiorAtNativeWanted && downLegReady;
      const bool superiorSupersample =
-@@ -2413,7 +2710,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2413,7 +2779,11 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      const uint32_t superiorH = superiorSupersample ? height : workHeight;
      bool superiorRuns =
          SuperiorVk::Begin(cmdBuffer, cfg, device, physicalDevice, workWidth < width || workHeight < height,
@@ -943,7 +1089,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
                            superiorSupersample ? SuperiorVk::Raster::Supersampled
                            : superiorAtNative
                                ? SuperiorVk::Raster::Native
-@@ -2425,10 +2726,122 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2425,10 +2795,122 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          g_vk.reset = true;
      }
  
@@ -1066,7 +1212,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
      if (reduced && (!spatial || replaceCorrection) && g_vk.proxySmall.Valid())
      {
-@@ -2460,10 +2873,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2460,10 +2942,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                  g_vk.superDown = std::make_unique<OS_Vk>("DLSS-NR VK supersample down", device,
                                                           physicalDevice, false, wantScaler);
  
@@ -1079,7 +1225,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
              VkImageInfo upout = ImageInfoOf(g_vk.proxySmall);
  
              if (g_vk.superUp && g_vk.superUp->IsInit() && g_vk.superUp->Dispatch(cmdBuffer, upin, upout))
-@@ -2486,7 +2899,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2486,7 +2968,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
              down.Width = workWidth;
              down.Height = workHeight;
  
@@ -1088,7 +1234,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
              Transition(cmdBuffer, g_vk.proxySmall, VK_IMAGE_LAYOUT_GENERAL);
  
              bool downsampled = false;
-@@ -2500,7 +2913,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2500,7 +2982,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                  }
              }
              if (!downsampled &&
@@ -1097,7 +1243,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
                                       VK_NULL_HANDLE, VK_NULL_HANDLE, g_vk.proxySmall.view, VK_NULL_HANDLE,
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
              {
-@@ -2587,6 +3000,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2587,6 +3069,10 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      float mvX = 1.0f, mvY = 1.0f;
      params->Get(NVSDK_NGX_Parameter_MV_Scale_X, &mvX);
      params->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &mvY);
@@ -1108,7 +1254,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      const float gameMvX = mvX, gameMvY = mvY;
  
      // Compress screen edges: pack the proxy, the depth and the motion into the smaller picture the model works on. The
-@@ -2667,8 +3084,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2667,8 +3153,8 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
              superiorMvY =
                  DlssNr::SuperiorScaling::MotionScale(gameMvY, superiorH, reference.height, guides.motion.height);
              // Supersampling under SuperiorAtNative: the matched guides are the private DLSS's native ones, not the
@@ -1119,7 +1265,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
              {
                  superiorMatched = true;
                  modelDepth = &SuperiorVk::depth.ngx;
-@@ -2687,115 +3104,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2687,115 +3173,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      // matched ones.
      const bool ownGuides = spatial || superiorMatched;
  
@@ -1238,7 +1384,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
      OwnedImage* answer = &g_vk.output;
      OwnedImage* input = modelInput;
-@@ -2862,10 +3173,28 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2862,10 +3242,28 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      if (!reusePlan.reused && runPasses < passes)
          g_vk.laterPassesNeedReset = true;
  
@@ -1268,7 +1414,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          Transition(cmdBuffer, *answer, VK_IMAGE_LAYOUT_GENERAL);
          const auto tuning = Profiles::PassTuning(cfg, pass);
          void* const passFeature = pass == 0 ? g_vk.feature : g_vk.laterFeatures[pass];
-@@ -2882,6 +3211,67 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2882,6 +3280,67 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                                      vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEveryPlain.value_or_default(), 1u, 2u),
                                      (long long) (g_vk.frames & 0x3FFFFFFFFFFFFFFFull), nullptr, false,
                                      DlssNrVitReuse::kCopyPlain | DlssNrVitReuse::kCopyFp8);
@@ -1336,7 +1482,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          evaluated = g_vk.evaluate(
              (void*) cmdBuffer, passFeature, g_vk.capabilityParams, &input->ngx, modelDepth,
              superiorMatched ? &SuperiorVk::motion.ngx : (spatial ? modelMotion : reusePlan.motion), &answer->ngx,
-@@ -2889,16 +3279,53 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2889,16 +3348,53 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
              ownGuides ? modelWidth : guides.motion.width, ownGuides ? modelHeight : guides.motion.height,
              ownGuides ? 0u : guides.depth.x, ownGuides ? 0u : guides.depth.y, ownGuides ? 0u : reusePlan.motionBaseX,
              ownGuides ? 0u : reusePlan.motionBaseY, depthInverted ? 1 : 0, passReset ? 1 : 0, tuning.intensity,
@@ -1392,7 +1538,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          }
      }
  
-@@ -2918,6 +3345,13 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2918,6 +3414,13 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                       "{:.4f}, {:.4f})", mvX, mvY, okX && okY ? "back" : "nothing", readX, readY);
      }
  
@@ -1406,7 +1552,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      if (evaluated == 1 && runPasses > 1)
          g_vk.laterPassesNeedReset = false;
  
-@@ -2965,7 +3399,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2965,7 +3468,9 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
      {
          Transition(cmdBuffer, *modelInput, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
          Transition(cmdBuffer, *answer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1417,7 +1563,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          Transition(cmdBuffer, EdgeCompressionVk::answer, VK_IMAGE_LAYOUT_GENERAL);
  
          if (replaceCorrection)
-@@ -2981,14 +3417,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2981,14 +3486,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                  // As on D3D12: no edge-loss correction against the unstyled picture while an input style is on
                  DlssNr::Spatial::MakeConstants(EdgeCompressionVk::Layout(),
                                                 replaceCorrection && !inputRestyled ? 103 : 102, guides, 1.0f, 1.0f),
@@ -1434,7 +1580,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          ordinaryAnswer = &EdgeCompressionVk::answer;
      }
  
-@@ -2998,6 +3434,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -2998,6 +3503,16 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
      DlssNrConstants resolve = encode;
      resolve.Mode = DlssNrMode_Resolve;
@@ -1451,7 +1597,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  
      // The depth fade. Off, or a depth that cannot be read, leaves the block zero and the resolve as it was.
      const DlssNrDepthFade::Settings depthFade = DlssNrDepthFade::SettingsFrom(cfg);
-@@ -3042,6 +3488,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -3042,6 +3557,14 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
          const float sgsr1EdgeThreshold = 0.300f;
          const float sgsr1EdgeSharpness = 2.00f;
  
@@ -1466,7 +1612,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          if (g_vk.outputNative.Valid())
          {
              if (!g_vk.sgsr1UpAnswer)
-@@ -3147,6 +3601,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -3147,6 +3670,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
              {
                  resolveProxy = &EdgeCompressionVk::proxyNative;
                  resolveAnswer = &EdgeCompressionVk::answerNative;
@@ -1474,7 +1620,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
              }
          }
      }
-@@ -3161,7 +3616,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -3161,7 +3685,7 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
  
          if (g_vk.superDown->Dispatch(cmdBuffer, dsin, dsout))
          {
@@ -1483,7 +1629,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
              resolveAnswer = &g_vk.outputNative;
              superDownOk = true;
          }
-@@ -3207,10 +3662,22 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
+@@ -3207,10 +3731,22 @@ static void EvaluateAtSeamVk(VkCommandBuffer cmdBuffer, NVSDK_NGX_Parameter* par
                                        : DlssNr::GuideExtent { outputWidth, outputHeight };
          superiorFrame.outputWidth = outputWidth;
          superiorFrame.outputHeight = outputHeight;
@@ -1506,7 +1652,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          resolved = SuperiorVk::Compose(cmdBuffer, cfg, resolve, workScale, width, height, *resolveProxy, *resolveAnswer,
                                         g_vk.keep, liveExposureView, resolveTarget, superiorFrame);
          if (!resolved)
-@@ -3308,6 +3775,20 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
+@@ -3308,6 +3844,20 @@ void EvaluateAfterUpscaleVk(VkCommandBuffer cmd, NVSDK_NGX_Parameter* params, Vk
      EvaluateAtSeamVk(cmd, params, instance, pd, device, false, rayReconstruction, applied);
  }
  
@@ -1527,7 +1673,17 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
  // Everything NR itself made on a live device: the model's features, its images, passes and rings. Not NGX on the device,
  // the parameter block, the forwarder or the device handle, and nothing the present path owns (Optical F5Low's frame
  // source, the Vulkan-on-D3D12 bridge): those are not in g_vk. The device must be idle. Shared by the full shutdown and by
-@@ -3353,6 +3834,13 @@ void ReleaseNrObjects()
+@@ -3334,6 +3884,9 @@ void ReleaseNrObjects()
+         feature = nullptr;
+     }
+     g_vk.activePasses = 0;
++#ifdef F5_LINUX
++    F5Host::DropKept();
++#endif
+     if (g_vk.creationReady != VK_NULL_HANDLE)
+         vkDestroyEvent(g_vk.device, g_vk.creationReady, nullptr);
+     g_vk.creationReady = VK_NULL_HANDLE;
+@@ -3353,6 +3906,13 @@ void ReleaseNrObjects()
      g_vk.lutScratchFailed = false;
      DestroyImage(g_vk.styled);
      DestroyImage(g_vk.styledB);
@@ -1541,7 +1697,7 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
      g_vk.autoExposureAdapter.Invalidate();
      DestroyMeterReadback();
  
-@@ -3383,6 +3871,11 @@ void ShutdownVk(bool deviceAlive)
+@@ -3383,6 +3943,11 @@ void ShutdownVk(bool deviceAlive)
          // OwnedImage/meter handles matters: the resize path gates on `.Valid()`, so a stale non-null
          // handle from the dead device would be reused on the NEW device and crash.
          g_vk.pass.release();
@@ -1554,10 +1710,18 @@ index cc93e2874e145d0b778ac2d7d8517e2bcadc214b..01da42e7dd729cccc92ab2bb72831c84
          g_vk.postLutPass.release();
          g_vk.superUp.release();
 diff --git a/OptiScaler/dlssnr/DlssNrFeature_Vk.h b/OptiScaler/dlssnr/DlssNrFeature_Vk.h
-index dffd4d0bb022d87cf3a2f0033b71a1aeba7813df..bae2ffdb3f5908abad9c61f2760e1e5529cde4db 100644
+index dffd4d0bb022d87cf3a2f0033b71a1aeba7813df..a63dd40941d0f2986335ae4db8784054b6339637 100644
 --- a/OptiScaler/dlssnr/DlssNrFeature_Vk.h
 +++ b/OptiScaler/dlssnr/DlssNrFeature_Vk.h
-@@ -55,6 +55,14 @@ NVSDK_NGX_Resource_VK* EvaluateBeforeUpscaleVk(VkCommandBuffer cmdBuffer, NVSDK_
+@@ -1,4 +1,7 @@
+ #pragma once
++#ifdef F5_LINUX
++#include "f5_pace.h"
++#endif
+ 
+ #include <vulkan/vulkan.h>
+ 
+@@ -55,6 +58,14 @@ NVSDK_NGX_Resource_VK* EvaluateBeforeUpscaleVk(VkCommandBuffer cmdBuffer, NVSDK_
                                               bool& handled, bool rayReconstruction = false);
  
  // Whether the native Vulkan path is up, and why not if it is not.
@@ -1572,7 +1736,7 @@ index dffd4d0bb022d87cf3a2f0033b71a1aeba7813df..bae2ffdb3f5908abad9c61f2760e1e55
  bool IsRunningVk();
  
  struct SceneCutInfo; // DlssNrFeature_Dx12.h
-@@ -94,6 +102,10 @@ Spatial::Published EdgeCompressionStatusVk();
+@@ -94,6 +105,26 @@ Spatial::Published EdgeCompressionStatusVk();
  // The line the Upscale Mode card shows under Superior Scaling on native Vulkan: why it falls back to Matched residual,
  // or that CNN / Transformer run as No DLSS here. Empty when there is nothing to say. Safe from the menu thread.
  std::string SuperiorStatusVk();
@@ -1580,9 +1744,94 @@ index dffd4d0bb022d87cf3a2f0033b71a1aeba7813df..bae2ffdb3f5908abad9c61f2760e1e55
 +// Superior Scaling's Detail made the picture just evaluated, after the game's upscaler. Asked once a frame.
 +bool SuperiorDetailRanVk();
 +#endif
++#ifdef F5_LINUX
++// The target FPS ([DlssNr] TargetFps, linux/f5_pace.h). Any thread.
++struct PaceInfo
++{
++    F5Pace::State state = F5Pace::State::Off;
++    float scale = 1.0f;  // of the picture, as applied
++    float chosen = 1.0f; // of the picture, the player's
++    float target = 0.0f;
++    double fps = 0.0;
++    unsigned changes = 0;
++};
++PaceInfo PaceVk();
++// The network started over for a cut the title did not tell of: so does what follows it (Stability). Asked once a frame.
++bool CutRanVk();
++void PaceFrameVk(); // the host: the title begins to finish another picture of its own
++#endif
  // No usable NVIDIA DLSS SR for Superior's private DLSS on native Vulkan (latched until Superior is selected again).
  bool SuperiorSrUnavailableVk();
  
+diff --git a/OptiScaler/dlssnr/DlssNrSceneCut.h b/OptiScaler/dlssnr/DlssNrSceneCut.h
+index f584b93c25bba97abc25ee199367241322b36300..582d8027aabf47c04363438efb77a9c2c69189a7 100644
+--- a/OptiScaler/dlssnr/DlssNrSceneCut.h
++++ b/OptiScaler/dlssnr/DlssNrSceneCut.h
+@@ -57,14 +57,43 @@ class Policy
+         {
+             o.reset = true;
+             ++resets;
++#ifdef F5_LINUX
++            Quiet(now);
++#else
+             _quietUntil = now + kQuiet;
++#endif
+         }
++#ifdef F5_LINUX
++        else if (mode == Mode::Act && !o.gameFlagged && !GameResetBetween(cut, now))
++            _owed = cut + 1;
++#endif
+ 
+         return o;
+     }
+ 
++#ifdef F5_LINUX
++    // A cut found in the quiet time (the way out of a flash, a second cut right after the first) is answered when that
++    // ends, unless the game did it meanwhile or the picture has long settled by itself. Once an evaluate, after Found.
++    bool Due(unsigned long long now)
++    {
++        if (_owed == 0 || now < _quietUntil)
++            return false;
++        const unsigned long long cut = _owed - 1;
++        _owed = 0;
++        if (GameResetBetween(cut, now) || now - cut > 2 * kQuiet)
++            return false;
++        ++resets;
++        Quiet(now);
++        return true;
++    }
++#endif
++
+     void Forget()
+     {
++#ifdef F5_LINUX
++        _owed = _lastReset = 0;
++        _quiet = 0;
++#endif
+         for (unsigned long long& r : _gameResets)
+             r = 0;
+         _quietUntil = 0;
+@@ -80,6 +109,20 @@ class Policy
+   private:
+     static constexpr unsigned kKept = 16;
+ 
++#ifdef F5_LINUX
++    // Resets that follow each other at once are a strobe, not cuts: each makes the quiet time twice as long
++    void Quiet(unsigned long long now)
++    {
++        const bool again = _quiet != 0 && now - _lastReset <= 2 * _quiet;
++        _quiet = !again ? kQuiet : _quiet < 96 ? _quiet * 2 : _quiet;
++        _lastReset = now;
++        _quietUntil = now + _quiet;
++    }
++    unsigned long long _owed = 0;      // evaluate + 1 of a cut not answered yet
++    unsigned long long _lastReset = 0; // the evaluate of our last reset
++    unsigned long long _quiet = 0;     // the quiet time it began
++#endif
++
+     bool GameResetBetween(unsigned long long from, unsigned long long to) const
+     {
+         for (const unsigned long long r : _gameResets)
 diff --git a/OptiScaler/dlssnr/DlssNr_Engine.h b/OptiScaler/dlssnr/DlssNr_Engine.h
 index 6cd43d248c720109ea2c0d63549d057de3236f2b..56eb05f2b9d3ca80acd73f7f3196f579b198af35 100644
 --- a/OptiScaler/dlssnr/DlssNr_Engine.h
@@ -1635,7 +1884,7 @@ index 4300aa64f55eb878f648db71ef15f524becafe68..9f1ddca6324db54f9d21a732400209bd
  
  void LoadAnchors(const std::string& serialized)
 diff --git a/OptiScaler/dlssnr/DlssNr_Menu.cpp b/OptiScaler/dlssnr/DlssNr_Menu.cpp
-index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba00388944792400345a5f 100644
+index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..ff5ff0b510fc2e06121be4ab00c734d26c3edae2 100644
 --- a/OptiScaler/dlssnr/DlssNr_Menu.cpp
 +++ b/OptiScaler/dlssnr/DlssNr_Menu.cpp
 @@ -23,6 +23,7 @@
@@ -1974,7 +2223,28 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
              ImGui::SetTooltip("%s", "NR's GPU time per frame, including waits for other GPU work. Check FPS for the "
                                      "real cost.");
-@@ -2908,11 +2977,15 @@ static void RenderF5LowPage(Config* config, const NrCommon& nr)
+@@ -2752,6 +2821,12 @@ static void RenderSceneCutToggle(Config* config)
+     const uint32_t setting = config->DlssNrSceneCut.value_or_default();
+     bool act = setting >= 2;
+ 
++#ifdef F5_LINUX
++    if (Ui::Checkbox("Clean camera cuts", &act))
++        config->DlssNrSceneCut = act ? 2u : 1u;
++    HelpMarker("Starts Neural Rendering over on a camera cut the game does not tell of, so that nothing of the old scene "
++               "shows through the new one.");
++#else
+     ImGui::BeginDisabled(setting == 0);
+     if (Ui::Checkbox("Reset NR on scene cuts the game does not flag (experimental)", &act))
+         config->DlssNrSceneCut = act ? 2u : 1u;
+@@ -2764,6 +2839,7 @@ static void RenderSceneCutToggle(Config* config)
+                    : "Restarts NR on camera cuts the game doesn't report, so the old scene doesn't fade through. Off: "
+                      "cuts are only counted below, to show whether this game needs it. D3D12 and D3D11 games, and "
+                      "Vulkan games with Finished Picture.");
++#endif
+ 
+     const DlssNr::SceneCutInfo status = vulkanSeam ? DlssNr::SceneCutStatusVk() : DlssNr::SceneCutStatus();
+ 
+@@ -2908,11 +2984,15 @@ static void RenderF5LowPage(Config* config, const NrCommon& nr)
  {
      ImGui::SeparatorText("Optical F5Low (experimental)");
      ImGui::TextWrapped("Runs NR in a game that makes no upscaler call of its own.");
@@ -1992,7 +2262,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
  
      bool finishedPicture = nr.finishedPicture;
  
-@@ -3368,6 +3441,7 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
+@@ -3368,6 +3448,7 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
      }
      else
      {
@@ -2000,7 +2270,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          RenderRunningStatus(config, nr);
  
          ImGui::Text("Optical F5Low (NR for a game with no upscaler call): %s", NativeModeName(shown));
-@@ -3389,8 +3463,12 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
+@@ -3389,8 +3470,12 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
          // 100% model resolution without Compress screen edges (the menu does not know the API, so the tip says "on
          // Vulkan")
          const bool inputStyleOff = config->DlssNrDeferredDlss.value_or_default();
@@ -2013,7 +2283,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
  
          // The base the second row is built on is derived from the settings when one of those looks is in effect, else
          // it is this session's last pick (Standard at start) and changes nothing until a look is clicked
-@@ -3433,7 +3511,7 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
+@@ -3433,7 +3518,7 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
          {
              ImGui::SameLine();
  
@@ -2022,7 +2292,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
              {
                  pickedBase = (DlssNrLook::Base) b;
  
-@@ -3504,81 +3582,24 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
+@@ -3504,81 +3589,24 @@ static void RenderStatusPage(Config* config, float /*menuResScale*/, const NrCom
              MenuPages::RequestPage(MenuPages::Page::NrPasses);
      }
  
@@ -2112,7 +2382,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
      }
  
      // Native presets: Native blend (DlssNr_NativeBlend.h), NR's answer written as it is. Read when the card draws, so a
-@@ -4541,7 +4562,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -4541,7 +4569,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
          // placement -- progressive disclosure, same as every other mode-gated control in this file.
          if (finishedPicture)
          {
@@ -2126,7 +2396,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
              {
                  config->DlssNrRunBeforeSr = beforeSr;
                  config->DlssNrDeferredDlss = false;
-@@ -4556,7 +4583,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -4556,7 +4590,13 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
          }
  
          bool deferredDlss = config->DlssNrDeferredDlss.value_or_default();
@@ -2140,7 +2410,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          {
              if (Ui::Checkbox("Generate before SR, apply after SR (DLSS)", &deferredDlss))
                  config->DlssNrDeferredDlss = deferredDlss;
-@@ -4590,6 +4623,21 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -4590,6 +4630,21 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
      // detail between frames and Compress screen edges.
      if (auto card = ScopedCollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen); card.IsHeaderOpen())
      {
@@ -2162,7 +2432,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          int precisionChoice = config->DlssNrPrecision.value_or_default() == 4 ? 1 : 0;
          const char* precisions[] = { "NVIDIA (FP8)", "Experimental (FP8+NVFP4 hybrid)" };
          if (Ui::Combo("Model precision", &precisionChoice, precisions, IM_ARRAYSIZE(precisions)))
-@@ -4696,6 +4744,7 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
+@@ -4696,6 +4751,7 @@ static void RenderOptionsPage(Config* config, float menuResScale, const NrCommon
          }
          else if (DlssNrNative::VitPlainKernels() ? vitReusePlain : vitReuse)
              ImGui::TextUnformatted(("Bottleneck reuse: " + DlssNrNative::VitStatus()).c_str());
@@ -2170,7 +2440,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
  
          ImGui::Spacing();
          detailReuse = RenderDetailReuseToggle(config);
-@@ -5534,10 +5583,10 @@ static void RenderSeveralViews(Config* config, float menuResScale, bool beforeSr
+@@ -5534,10 +5590,10 @@ static void RenderSeveralViews(Config* config, float menuResScale, bool beforeSr
      // are side by side in the game's output. The ticks are kept while one picture is chosen.
      const uint32_t oneBit = 1u << DlssNr::Views::kOnePictureBit;
      bool onePicture = DlssNr::Views::OnePicture(mask);
@@ -2183,7 +2453,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          config->DlssNrMultiViewScreens = mask = mask | oneBit;
      HelpMarker(
          "Each ticked view on its own: a model and a history per view, before SR, nothing crosses the edge between "
-@@ -5752,8 +5801,7 @@ static void RenderInputPage(Config* config, float menuResScale, const NrCommon&
+@@ -5752,8 +5808,7 @@ static void RenderInputPage(Config* config, float menuResScale, const NrCommon&
                     "curve only what NR paints differently shows; with a replace curve you see NR's painting as it is "
                     "(Restore Sharpness is off while a style is on, or it would put the game's texture back).\nEach "
                     "style is one more pass before the model runs (above 100% Model resolution without Compress screen "
@@ -2193,7 +2463,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
  
          // A strength slider for a style that is on, with its Reset (1.0) beside it
          const auto strength = [&](const char* label, const char* resetId, float& value, uint32_t style)
-@@ -5779,14 +5827,15 @@ static void RenderInputPage(Config* config, float menuResScale, const NrCommon&
+@@ -5779,14 +5834,15 @@ static void RenderInputPage(Config* config, float menuResScale, const NrCommon&
              ImGui::Unindent();
          };
  
@@ -2212,7 +2482,31 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          styles.flatten = (uint32_t) flatten;
          HelpMarker(
              "Watercolour flattens texture into washes and keeps edges (can look blocky).\nSmooth canvas shows NR "
-@@ -5904,13 +5953,70 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
+@@ -5846,6 +5902,10 @@ static bool ModelResolutionAutoActive(Config* config, const NrCommon& nr)
+                           (nr.finishedPicture && config->DlssNrDeferredDlss.value_or_default());
+     const auto activeFeature = State::Instance().currentFeature;
+     const bool rayReconstruction = activeFeature && activeFeature->GetUpscalerType() == Upscaler::DLSSD;
++#ifdef F5_LINUX
++    if (config->DlssNrTargetFps.value_or_default() > 0.0f)
++        return false; // it starts from the player's own size
++#endif
+     return config->DlssNrModelResolutionAuto.value_or_default() && (!beforeSr || rayReconstruction);
+ }
+ 
+@@ -5868,7 +5928,12 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
+     if (NrCard card("Upscale", menuResScale); card.IsOpen())
+     {
+         // The applied scale, not the slider: with Auto after SR the slider can say 100% while NR runs smaller.
++#ifdef F5_LINUX
++        const bool paced = config->DlssNrTargetFps.value_or_default() > 0.0f; // it may go below the slider at any time
++        const float modelScale = AppliedModelScale(config, nr) * (paced ? F5Pace::kLevels[2] : 1.0f);
++#else
+         const float modelScale = AppliedModelScale(config, nr);
++#endif
+         const bool reduced = modelScale < 0.999f;
+         const bool superior = DlssNr::SuperiorScaling::Enabled(*config);
+ 
+@@ -5904,13 +5969,70 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
              "Matched residual: only NR's changes; less blur and colour shift.\n"
              "NVIDIA residual: only the changes, NVIDIA's way; with Upscale Method Bilinear, also kept on "
              "their side of edges.\n"
@@ -2231,7 +2525,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
              "cannot run, Matched residual is used. At 100% and above, the ordinary modes use the "
              "original Classic composition; a saved residual choice returns when Model resolution is reduced.");
 +#endif
-+
+ 
 +#ifdef F5_LINUX
 +        if (superior)
 +        {
@@ -2263,7 +2557,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
 +                HelpMarker("How much of the lost texture comes back. 0%: only steadies. 100%: about as much as the game's own "
 +                           "picture has. Above 100%: more than it had, which may look sharpened.");
 +            }
- 
++
 +            ImGui::BeginDisabled(preset == 0);
 +            bool atNative = config->DlssNrSuperiorAtNative.value_or_default();
 +            if (Ui::Checkbox("Also at 100% and above", &atNative))
@@ -2283,7 +2577,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          if (superior)
          {
              static const char* presets[] = { "No DLSS", "CNN (recommended)", "Transformer" };
-@@ -6025,6 +6131,7 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
+@@ -6025,6 +6147,7 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
              else if (const auto status = DlssNr::SuperiorScaling::Status(); !status.empty())
                  ImGui::TextWrapped("%s", status.c_str());
          }
@@ -2291,7 +2585,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
  
          if (!reduced || superior)
              ImGui::BeginDisabled();
-@@ -6422,6 +6529,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6422,6 +6545,22 @@ static void RenderPassesPage(Config* config, float menuResScale)
      if (runningPasses < 2)
          ImGui::TextDisabled("One pass: the settings for Pass 2 and up show when Model passes is 2 or more.");
  
@@ -2314,7 +2608,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
      if (NrCard card("Pass 1", menuResScale); card.IsOpen())
      {
          int style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
-@@ -6513,7 +6636,81 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6513,7 +6652,81 @@ static void RenderPassesPage(Config* config, float menuResScale)
      // The skin mask the controls below read: where it comes from, how steady it is, and a preview. It is used by the
      // strength sliders, the input styles' Faces only and the per-region look, so it is not behind any of their
      // switches.
@@ -2396,7 +2690,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
      if (NrCard card("Skin mask", menuResScale, false); card.IsOpen())
      {
          // The reader's setting is latched when it is first read (ModelTap::Enabled), so latch it here, before the
-@@ -6596,11 +6793,11 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6596,11 +6809,11 @@ static void RenderPassesPage(Config* config, float menuResScale)
          if (preview)
              ImGui::TextDisabled("Preview shows: %s", inUse ? "the model's mask" : "the colour-based mask");
      }
@@ -2409,7 +2703,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          const unsigned int regionPasses = config->DlssNrUseProxy.value_or_default()
                                                ? 1u
                                                : std::clamp(config->DlssNrPasses.value_or_default(), 1u, passLimit);
-@@ -6636,7 +6833,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6636,7 +6849,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
          ImGui::EndDisabled();
          HelpMarker("Skin and the rest get their own Local tone and Local structure, inside the model.\n"
                     "The sliders below multiply your Local values per region (0 to 3, product capped at 3).\n"
@@ -2418,7 +2712,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
                     "The model runs in its second mode: the Skin structure control no longer applies on the pass(es) "
                     "that follow, and the picture differs slightly even at equal values.\n"
                     "Skin edges follow the previous frame, so they lag on fast movement. Without a model mask, "
-@@ -6854,7 +7051,6 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6854,7 +7067,6 @@ static void RenderPassesPage(Config* config, float menuResScale)
              // only
              {
                  ImGui::Separator();
@@ -2426,7 +2720,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
                  const bool scatterUnavailable = vulkanApi || !tapOn;
                  ImGui::BeginDisabled(scatterUnavailable);
                  bool scatter = config->DlssNrSkinScatter.value_or_default();
-@@ -6867,7 +7063,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
+@@ -6867,7 +7079,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
                             "and before the post-NR grade.\n"
                             "Needs the model's skin mask (Skin mask card above); with the colour test as the mask "
                             "it stays off, because that test also marks warm scenery.\n"
@@ -2435,7 +2729,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
                  if (vulkanApi)
                      ImGui::TextColored(WarnAmber(), "Skin softening: Direct3D 12 only, not available on this API");
                  else if (!tapOn)
-@@ -7248,7 +7444,7 @@ bool RenderHeaderBanner(Config* config, HeaderBanner::Feature feature, bool upsc
+@@ -7248,7 +7460,7 @@ bool RenderHeaderBanner(Config* config, HeaderBanner::Feature feature, bool upsc
      if (banner.line == Line::OfferWithFiles || banner.line == Line::OfferNoFiles)
      {
          ImGui::SameLine();
@@ -2444,7 +2738,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
  
          // The file checks stay behind the marker, as on the line this offer replaces: they are for troubleshooting
          if (ImGui::BeginItemTooltip())
-@@ -7343,7 +7539,7 @@ void RenderVulkanRoute(Config* config)
+@@ -7343,7 +7555,7 @@ void RenderVulkanRoute(Config* config)
  
      ImGui::SeparatorText("Vulkan route");
  
@@ -2453,7 +2747,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
      {
          config->DlssNrNativeFrameGenerationOnly = false;
          LeaveGameUpscalerRoute(config);
-@@ -7351,7 +7547,7 @@ void RenderVulkanRoute(Config* config)
+@@ -7351,7 +7563,7 @@ void RenderVulkanRoute(Config* config)
  
      ImGui::SameLine();
  
@@ -2462,7 +2756,7 @@ index 5d66f4f75b12ddff667d7f71db716b1cb4bed9ed..33820f257a6a34fa13ba003889447924
          UseBridgeRoute(config);
  
      HelpMarker("Native swapchain: the game's own device and swapchain. FSR FG, DLSS-G and F5Low (XeFG Tensor) run "
-@@ -7863,4 +8059,6 @@ void RenderMenu(Config* config, float menuResScale, MenuPages::Page page)
+@@ -7863,4 +8075,6 @@ void RenderMenu(Config* config, float menuResScale, MenuPages::Page page)
      }
  }
  
@@ -10560,10 +10854,10 @@ index 0000000000000000000000000000000000000000..5d6bd15970391a799170616a4c5595b2
 +} // namespace DlssNr
 diff --git a/OptiScaler/dlssnr/DlssNr_MenuSimple.inl b/OptiScaler/dlssnr/DlssNr_MenuSimple.inl
 new file mode 100644
-index 0000000000000000000000000000000000000000..4231b7c89f6ca932e3ba238ce113125015841fd6
+index 0000000000000000000000000000000000000000..4943f39629e8504f7d04551a7afb1599c8faa9f7
 --- /dev/null
 +++ b/OptiScaler/dlssnr/DlssNr_MenuSimple.inl
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,299 @@
 +// The Neural Rendering part of the Simple menu (menu/PengMenu.inl): the same settings as the pages above, few of them and
 +// in plain words. Included at the end of DlssNr_Menu.cpp, inside its namespace, for its helpers.
 +
@@ -10783,6 +11077,44 @@ index 0000000000000000000000000000000000000000..4231b7c89f6ca932e3ba238ce1131250
 +{
 +    const NrCommon nr = ReadNrCommon(config);
 +
++#ifdef F5_LINUX
++    if (NrCard card("Target FPS", scale); card.IsOpen())
++    {
++        static float kept = 60.0f; // comes back when it is turned on again
++        float target = config->DlssNrTargetFps.value_or_default();
++        if (target > 0.0f)
++            kept = target;
++        static constexpr const char* kModes[] = { "Manual##pace", "Automatic##pace" };
++        if (const int pressed = Peng::Segmented("pace", kModes, IM_ARRAYSIZE(kModes), target > 0.0f); pressed >= 0)
++            config->DlssNrTargetFps = target = pressed ? kept : 0.0f;
++        if (target <= 0.0f)
++            Peng::Note("Automatic: Neural Rendering works smaller while the game is below the FPS you choose, and goes back up when there is room.");
++        else
++        {
++            int fps = (int) std::lround(target);
++            if (Ui::SliderInt("FPS to hold", &fps, (int) F5Pace::kLeast, (int) F5Pace::kMost, "%d", ImGuiSliderFlags_ClampOnInput))
++                config->DlssNrTargetFps = (float) std::clamp(fps, (int) F5Pace::kLeast, (int) F5Pace::kMost);
++            HelpMarker("Only the size Neural Rendering works at changes: down to 85% and then 70% of the working size below. Style and "
++                       "strength stay as you set them.");
++            Peng::Note("Counts the game's own frames, without frame generation's.");
++            const PaceInfo pace = PaceVk();
++            const int part = (int) std::lround(100.0f * pace.scale / std::max(pace.chosen, 0.01f));
++            switch (pace.state)
++            {
++            case F5Pace::State::Limit: Peng::Note("At its lightest, and still below the target. Lower the target, or pick a lighter Quality."); break;
++            case F5Pace::State::NotTheCard: Peng::Note("Neural Rendering is not what limits the FPS here, so it stays at full quality."); break;
++            case F5Pace::State::Holding:
++            case F5Pace::State::Lowered: break;
++            default: Peng::Note("Measuring..."); break;
++            }
++            if (pace.fps > 0.0)
++                Peng::Note(StrTr("Now: %d%% of the size you chose, %.0f FPS.", part, pace.fps).c_str());
++            if (F5Host::Gpu().vendor == 0x1002)
++                Peng::Note("Experimental on AMD: the effect goes away for a few seconds at each change, at most once a minute.");
++        }
++    }
++#endif
++
 +    if (NrCard card("Performance or quality", scale); card.IsOpen())
 +    {
 +        const bool automatic = ModelResolutionAutoActive(config, nr);
@@ -10826,7 +11158,7 @@ index 0000000000000000000000000000000000000000..4231b7c89f6ca932e3ba238ce1131250
 +    }
 +}
 diff --git a/OptiScaler/dlssnr/DlssNr_Profiles.h b/OptiScaler/dlssnr/DlssNr_Profiles.h
-index 88f93c675d983a15eaf65864c219e8b55e4f0cb2..6cd47206877ecefc7e5a3768003e673c82127cc6 100644
+index 88f93c675d983a15eaf65864c219e8b55e4f0cb2..6dff17d96a9f9b049e15bcaaaa369197f3810134 100644
 --- a/OptiScaler/dlssnr/DlssNr_Profiles.h
 +++ b/OptiScaler/dlssnr/DlssNr_Profiles.h
 @@ -34,6 +34,12 @@ inline constexpr std::string_view kKeptKeys[] = {
@@ -10850,6 +11182,54 @@ index 88f93c675d983a15eaf65864c219e8b55e4f0cb2..6cd47206877ecefc7e5a3768003e673c
      "ScalingDownscaler",
      // reuse
      "VitEvery",
+@@ -228,6 +235,8 @@ inline constexpr std::string_view kLeftOutKeys[] = {
+     // the rig's, not the look: which view of a multi-monitor layout NR works on
+     "MultiViewScreens",
+     "SecondaryFeatures",
++    // how fast this PC is, not the look (Linux: the target FPS, linux/f5_pace.h)
++    "TargetFps",
+     // a crash workaround for this PC and driver (Finished Picture GPU wait), not part of the look
+     "FinishedGpuWait",
+     // Native blend and what it replaced (DlssNr_NativeBlend.h): the player's own switch with its put-back
+diff --git a/OptiScaler/dlssnr/DlssNr_SceneCut_Vk.inl b/OptiScaler/dlssnr/DlssNr_SceneCut_Vk.inl
+index 05edca7c5c37e29f535974cb90ed56ad239a0546..c7dcc02912569b354ee3cbd4c620fa625769744e 100644
+--- a/OptiScaler/dlssnr/DlssNr_SceneCut_Vk.inl
++++ b/OptiScaler/dlssnr/DlssNr_SceneCut_Vk.inl
+@@ -4,7 +4,7 @@
+ // means decided by the same DlssNrSceneCut::Policy as D3D12 (shaders/dlssnr/DlssNr_SceneCut.inl).
+ //
+ // Unlike D3D12 it runs only with [DlssNr] SceneCut=2 (the menu's checkbox): SceneCut=1, the default, records nothing on
+-// this path, so a player who never ticks it gets the same frames as before. Not checked in a game yet.
++// this path. On Linux 2 is the default, and an answer is read as soon as the card has written it.
+ //
+ // The answer of a detect is read kReadbackLag detects later (no fence: the commands are in the game's command buffer),
+ // and a reset it asks for is made on the evaluate it is read in, before the model takes g_vk.reset.
+@@ -74,8 +74,15 @@ bool Begin(const Config& cfg, bool gameReset)
+ 
+     DlssNrSceneCut_Vk::Answer answer;
+ 
++#ifdef F5_LINUX
++    while (detector->TakeOldest(answer)) // all that are in: one a call would stay as late as the longest wait was
++    {
++        if (!answer.cut)
++            continue;
++#else
+     if (detector->TakeOldest(answer) && answer.cut)
+     {
++#endif
+         const unsigned long long cut = evaluateOfDetect[answer.detect % DlssNrSceneCut_Vk::kReadbackSlots];
+         const DlssNrSceneCut::Outcome outcome = policy.Found(cut, evaluates, mode);
+         lateBy = evaluates - cut;
+@@ -91,6 +98,9 @@ bool Begin(const Config& cfg, bool gameReset)
+                      policy.found, policy.flagged);
+     }
+ 
++#ifdef F5_LINUX
++    resetPending = policy.Due(evaluates) || resetPending;
++#endif
+     const bool reset = resetPending;
+     resetPending = false;
+     Publish();
 diff --git a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl b/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
 index d6867c1f2b65173a8710340d199e2152df11cb99..ed2b0c97c003c3a7576b5f3565ad22a5d6551507 100644
 --- a/OptiScaler/dlssnr/DlssNr_Spatial_Vk.inl
@@ -11125,6 +11505,44 @@ index 4ceae2faf22ac47e146bdb76114fa1818b8df23c..ed5a011f09a4864bc6395bf65b5af977
      reads[2] = { keep.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
      reads[3] = { exposureView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
      reads[5] = { wantLow ? low.view : VK_NULL_HANDLE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+diff --git a/OptiScaler/dlssnr/DlssNr_Weights.h b/OptiScaler/dlssnr/DlssNr_Weights.h
+index 0b6f1e7bd37687bec4e8e1d0373132befde2ae0f..0c58dbf103043fee269b2e4a55c40e8e966c2a65 100644
+--- a/OptiScaler/dlssnr/DlssNr_Weights.h
++++ b/OptiScaler/dlssnr/DlssNr_Weights.h
+@@ -2,6 +2,7 @@
+ // [DlssNr] WeightsSetA / WeightsSetB: weight set folders for the two Neural Rendering models (Preset A, Preset B).
+ // The forwarder (nvngx.dll_dlssnr.dll) serves the files; this only says where they are.
+ #include <Config.h>
++#include <Util.h>
+ #include <dlssnr/DlssNr_WeightsOutcome.h>
+ #include <dlssnr/DlssNr_WeightsRules.h>
+ #include <misc/CustomProviders.h>
+@@ -17,7 +18,11 @@ namespace DlssNr::Weights
+ // OptiScaler\nr_weights, beside the other OptiScaler folders (custom, plugins)
+ inline std::filesystem::path Root()
+ {
++#ifdef F5_LINUX
++    return Util::DllPath().parent_path() / "nr_weights"; // MainDllPath is only known once the mod has started
++#else
+     return std::filesystem::path(Config::Instance()->MainDllPath.value()) / L"nr_weights";
++#endif
+ }
+ 
+ // The chosen set's folder, or empty for the DLL's own weights. A name that is not a plain folder name is ignored.
+diff --git a/OptiScaler/dlssnr/DlssNr_WeightsOutcome.h b/OptiScaler/dlssnr/DlssNr_WeightsOutcome.h
+index 33beda9785ad0cf94e9f54e79ba50c71a8099fcc..bcf093b5a4368024a4236931b83eaece43a47dff 100644
+--- a/OptiScaler/dlssnr/DlssNr_WeightsOutcome.h
++++ b/OptiScaler/dlssnr/DlssNr_WeightsOutcome.h
+@@ -27,6 +27,9 @@ inline const char* MenuLine(Kind k)
+     switch (k)
+     {
+     case Kind::NoFile:
++#ifdef F5_LINUX
++        return "Not in use: this set has no file prepared for this card's network. The stock weights run.";
++#endif
+         return "Not in use: the set has no file made for this nvngx_dlssnr.dll. The DLL's own weights run.";
+     case Kind::OtherDll:
+         return "Not in use: this nvngx_dlssnr.dll has other weights than the set was made for. The DLL's own weights "
 diff --git a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
 index 462b801f08a1617e262b5f7e2c8755e6171fb1fb..5239e140a456015630abd22a0a2dc997251a5a0b 100644
 --- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
@@ -11205,10 +11623,10 @@ index 3e36bb458db967de04bab6200ebede527e621a14..43fe50127571e1643f02a7db9f1ef08d
      IM_ASSERT(g.NavWindow && result->Window);
 diff --git a/OptiScaler/menu/PengMenu.inl b/OptiScaler/menu/PengMenu.inl
 new file mode 100644
-index 0000000000000000000000000000000000000000..171953d566566c6ea069bf2e1e53c2698ff48e30
+index 0000000000000000000000000000000000000000..2681429a44e369c7eb8908219048c9da31c97f61
 --- /dev/null
 +++ b/OptiScaler/menu/PengMenu.inl
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,596 @@
 +// The menu's window in the PengVIn look: the header, the page list and the footer of the full menu ("Advanced"), and the
 +// Simple menu. Part of menu_common.cpp, for its state and helpers.
 +
@@ -11671,6 +12089,20 @@ index 0000000000000000000000000000000000000000..171953d566566c6ea069bf2e1e53c269
 +        if (MenuCard card("Quality", scale); card.IsOpen())
 +            DlssNr::RenderSimpleQuality(config);
 +
++#ifdef F5_LINUX
++        plainCard("##simplereport", [&]
++        {
++            static std::string said;
++            if (Peng::Button("Create report"))
++            {
++                std::string error;
++                const auto file = F5Report::Write(error);
++                said = file ? StrTr("Saved in F5's folder: reports/%s. Read it before you post it.", file->filename().c_str()) : StrTr("Could not save the report: %s", error.c_str());
++            }
++            Note(said.empty() ? "Something wrong in a game? This makes a text file to attach to your report: card, driver, settings and timings, without your name or folders. Nothing is sent." : said.c_str());
++        });
++#endif
++
 +        plainCard("##simpledefaults", [&]
 +        {
 +            const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
@@ -11698,6 +12130,9 @@ index 0000000000000000000000000000000000000000..171953d566566c6ea069bf2e1e53c269
 +                {
 +                    asking = false;
 +                    config->ResetDlssNr();
++#ifdef F5_LINUX
++                    config->DlssNrTargetFps.reset(); // no profile holds it
++#endif
 +                    DlssNr::NoteNrSwitch();
 +                    config->ShowFps.reset();
 +                    config->FpsOverlayType.reset();
@@ -11742,6 +12177,12 @@ index 0000000000000000000000000000000000000000..171953d566566c6ea069bf2e1e53c269
 +#endif
 +            static auto menuKey = Keybind("Key that opens it", 20);
 +            menuKey.Render(config->ShortcutKey);
++#ifdef F5_LINUX
++            bool chord = config->MenuPadChord.value_or_default();
++            if (Ui::Checkbox("Open with View + R3 on a controller", &chord))
++                config->MenuPadChord = chord;
++            ShowHelpMarker("Hold View (Select, Share) and press the right stick. The same closes the menu.");
++#endif
 +            RenderMenuScaleCombo(ctx, "Size");
 +            ImGui::BeginDisabled(gThemeColours.has_value());
 +            bool light = config->LightTheme.value_or_default();
@@ -13513,7 +13954,7 @@ index be2092dac3ee006a35528dedb084884f87edf16a..10bbaf92e03de75027eb504c974e55cf
  // (MenuCommon::Init). Without the font every translated line would draw as empty boxes. Config may
  // turn translation off at any time, but it can only turn it on once the font is there.
 diff --git a/OptiScaler/menu/menu_common.cpp b/OptiScaler/menu/menu_common.cpp
-index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d8310f60b 100644
+index 8023616eb4c4bf7f6afabfb13943a3be1b834750..dafd08d0a448a49bf86f0c8c3d16254af664a580 100644
 --- a/OptiScaler/menu/menu_common.cpp
 +++ b/OptiScaler/menu/menu_common.cpp
 @@ -18,6 +18,7 @@
@@ -13542,17 +13983,18 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  #include "rml/ThemeRules.h"
  
  #include <proxies/XeSS_Proxy.h>
-@@ -91,6 +98,9 @@
+@@ -91,6 +98,10 @@
  #include <menu/MenuCard.h>
  #include <menu/FgStatusRule.h>
  #include <framegen/OpticalMotionFg_Dx12.h>
 +#ifdef F5_LINUX
 +#include "f5_host.h"
++#include "f5_report.h"
 +#endif
  
  enum class UiTargetMode
  {
-@@ -135,6 +145,7 @@ static ModernPalette gSidePalette {};            // its cards
+@@ -135,6 +146,7 @@ static ModernPalette gSidePalette {};            // its cards
  static std::string gThemeFullMenuFailure; // "<name>: <reason>. Showing the normal menu."; empty when there is none
  static ImFont* gHackFont = nullptr;
  static ImFont* gInterFont = nullptr;
@@ -13560,7 +14002,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  static ImFont* gClassicFont = nullptr;
  
  static const ModernPalette& CardPalette() { return gSideTheme != nullptr ? gSidePalette : gModernPalette; }
-@@ -226,6 +237,7 @@ static bool MergeChineseFont(ImFontAtlas* atlas, float size)
+@@ -226,6 +238,7 @@ static bool MergeChineseFont(ImFontAtlas* atlas, float size)
  }
  
  bool MenuStyle::IsModern() { return gModernActive; }
@@ -13568,7 +14010,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  ImFont* MenuStyle::MonoFont() { return gHackFont; }
  const ImVec4& MenuStyle::CardColor() { return CardPalette().card; }
  const ImVec4& MenuStyle::CardHeaderColor() { return CardPalette().cardHeader; }
-@@ -395,8 +407,11 @@ static std::string updateNoticeTag;
+@@ -395,8 +408,11 @@ static std::string updateNoticeTag;
  static std::string updateNoticeUrl;
  static float lastMenuScale = 0.0f;
  
@@ -13581,7 +14023,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      return FullMenu::Header(label, flags, FullMenu::Framed() || gSideTheme != nullptr, lastMenuScale);
  }
  static CustomOptional<uint32_t> comboPreset { 0 };
-@@ -454,9 +469,9 @@ struct FsExistsCache
+@@ -454,9 +470,9 @@ struct FsExistsCache
      bool Get(const std::filesystem::path& path)
      {
          auto now = std::chrono::steady_clock::now();
@@ -13593,7 +14035,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              cached = std::filesystem::exists(path);
              nextRefresh = now + interval;
          }
-@@ -582,13 +597,18 @@ void MenuCommon::ShowTooltip(const char* tip)
+@@ -582,13 +598,18 @@ void MenuCommon::ShowTooltip(const char* tip)
      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
      {
          ImGui::BeginTooltip();
@@ -13612,7 +14054,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      ImGui::SameLine();
      ImGui::TextDisabled("(?)");
      ShowTooltip(tip);
-@@ -678,8 +698,41 @@ class Keybind
+@@ -678,8 +699,41 @@ class Keybind
          return "Unknown";
      }
  
@@ -13654,7 +14096,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          ImGui::PushID(id);
          if (Ui::Button(name.c_str()))
          {
-@@ -1555,6 +1608,14 @@ static ImVec4 ThemedStatus(const ImVec4& today, ImU32 ThemeColours::* which)
+@@ -1555,6 +1609,14 @@ static ImVec4 ThemedStatus(const ImVec4& today, ImU32 ThemeColours::* which)
  {
      const ThemeColours* theme = PageTheme();
  
@@ -13669,7 +14111,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      if (theme == nullptr)
          return today;
  
-@@ -1679,8 +1740,11 @@ void MenuCommon::ApplyThemeStyle()
+@@ -1679,8 +1741,11 @@ void MenuCommon::ApplyThemeStyle()
      auto conf = Config::Instance();
      bool lightTheme = conf->LightTheme.value_or_default();
  
@@ -13682,7 +14124,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
      // Base (unscaled) values; RebuildStyle scales them with Menu Scale.
      if (modern)
-@@ -1746,6 +1810,11 @@ void MenuCommon::ApplyThemeStyle()
+@@ -1746,6 +1811,11 @@ void MenuCommon::ApplyThemeStyle()
      ImVec4 accent = ImVec4(conf->MenuAccentColorR.value_or_default(), conf->MenuAccentColorG.value_or_default(),
                             conf->MenuAccentColorB.value_or_default(), 1.0f);
  
@@ -13694,7 +14136,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      ImVec4 bgAccent = ImVec4(conf->MenuBGColorR.value_or_default(), conf->MenuBGColorG.value_or_default(),
                               conf->MenuBGColorB.value_or_default(), 1.0f);
  
-@@ -1966,6 +2035,34 @@ void MenuCommon::ApplyThemeStyle()
+@@ -1966,6 +2036,34 @@ void MenuCommon::ApplyThemeStyle()
          }
      }
  
@@ -13729,7 +14171,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      _hdrTonemapApplied = false;
      MenuHdrCheck(ImGui::GetIO());
  }
-@@ -1988,6 +2085,8 @@ void MenuCommon::RebuildStyle(float menuScale)
+@@ -1988,6 +2086,8 @@ void MenuCommon::RebuildStyle(float menuScale)
  
      style.ScaleAllSizes(menuScale);
      style.MouseCursorScale = 1.0f;
@@ -13738,7 +14180,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  }
  
  void MenuCommon::ApplyThemeFont()
-@@ -1995,7 +2094,7 @@ void MenuCommon::ApplyThemeFont()
+@@ -1995,7 +2095,7 @@ void MenuCommon::ApplyThemeFont()
      if (ImGui::GetCurrentContext() == nullptr || gClassicFont == nullptr)
          return;
  
@@ -13747,7 +14189,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      ImGui::GetIO().FontDefault = useInter ? gInterFont : gClassicFont;
  }
  
-@@ -3502,6 +3601,14 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
+@@ -3502,6 +3602,14 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
      {
          // Drawn by DlssNr::RenderHeaderBanner.
      }
@@ -13762,7 +14204,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      else if (currentFeature == nullptr || !currentFeature->IsInited())
      {
          if (upscalerFiles)
-@@ -3510,7 +3617,7 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
+@@ -3510,7 +3618,7 @@ void MenuCommon::RenderMainMenuHeaderMessages(RenderMenuContext& ctx)
                  MenuStyle::Warn(toneMapColor(ImVec4(1.f, 0.8f, 0.f, 1.f))), "%s",
                  HeaderBanner::ProblemText(HeaderBanner::Line::SelectUpscaler, joinedUpscalers, {}).c_str());
              ImGui::SameLine();
@@ -13771,7 +14213,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
              // The file checks are for troubleshooting, so they wait behind the marker.
              if (ImGui::BeginItemTooltip())
-@@ -3697,12 +3804,14 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
+@@ -3697,12 +3805,14 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
              ImGui::EndDisabled();
          }
  
@@ -13786,7 +14228,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      }
  
      if (currentFeature != nullptr && !currentFeature->IsFrozen())
-@@ -3820,11 +3929,17 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
+@@ -3820,11 +3930,17 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
          {
              ImGui::SeparatorText("FFX Settings");
  
@@ -13807,7 +14249,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              {
                  ImGui::PushItemWidth(135.0f * menuResScale);
  
-@@ -7349,7 +7464,7 @@ void MenuCommon::RenderFsrCommonSettings(RenderMenuContext& ctx)
+@@ -7349,7 +7465,7 @@ void MenuCommon::RenderFsrCommonSettings(RenderMenuContext& ctx)
                  else if (!useVFov && !config->FsrHorizontalFov.has_value())
                      config->FsrHorizontalFov = hfov;
  
@@ -13816,7 +14258,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
                  {
                      config->FsrHorizontalFov.reset();
                      config->FsrVerticalFov = vfov;
-@@ -7358,7 +7473,7 @@ void MenuCommon::RenderFsrCommonSettings(RenderMenuContext& ctx)
+@@ -7358,7 +7474,7 @@ void MenuCommon::RenderFsrCommonSettings(RenderMenuContext& ctx)
  
                  ImGui::SameLine(0.0f, 6.0f);
  
@@ -13825,7 +14267,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
                  {
                      config->FsrVerticalFov.reset();
                      config->FsrHorizontalFov = hfov;
-@@ -7781,6 +7896,7 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
+@@ -7781,6 +7897,7 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
              if (fpsLimitTech == LowLatencyMode::AntiLag2 || fpsLimitTech == LowLatencyMode::AntiLagVk)
                  frameCap = std::round(frameCap);
  
@@ -13833,7 +14275,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              ImGui::Text("Calculated Cap: %.1f", frameCap);
  
              ImGui::SameLine(0.0f, 16.0f);
-@@ -7842,6 +7958,10 @@ void MenuCommon::RenderHdrOutputSettings(RenderMenuContext& ctx)
+@@ -7842,6 +7959,10 @@ void MenuCommon::RenderHdrOutputSettings(RenderMenuContext& ctx)
      auto config = ctx.config;
  
      ImGui::SeparatorText("HDR output");
@@ -13844,7 +14286,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
      bool enabled = config->HdrOutputEnabled.value_or_default();
  
-@@ -8030,7 +8150,8 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8030,7 +8151,8 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
          ShowHelpMarker("Ignores the value sent by the game\n"
                         "and uses the value set below");
  
@@ -13854,7 +14296,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
          float featuresCurrentSharpness = currentFeature->Sharpness();
          if (featuresCurrentSharpness > 0.0f)
-@@ -8072,7 +8193,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8072,7 +8194,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              auto sharpnessShader = (int32_t) Config::Instance()->SharpnessShader.value_or_default();
  
@@ -13863,7 +14305,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              {
                  Config::Instance()->SharpnessShader = SharpenShader::RCAS;
              }
-@@ -8083,7 +8204,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8083,7 +8205,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              ImGui::SameLine(0.0f, 6.0f);
  
@@ -13872,7 +14314,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              {
                  Config::Instance()->SharpnessShader = SharpenShader::DepthAware;
              }
-@@ -8096,7 +8217,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8096,7 +8218,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              ImGui::SameLine(0.0f, 6.0f);
  
@@ -13881,7 +14323,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
                                     (int32_t) SharpenShader::LocalContrastDepthAware))
              {
                  Config::Instance()->SharpnessShader = SharpenShader::LocalContrastDepthAware;
-@@ -8109,7 +8230,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8109,7 +8231,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                             "The farther away is the object, the more\n"
                             "sharpening is applied");
  
@@ -13890,7 +14332,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              {
                  Config::Instance()->SharpnessShader = SharpenShader::BabaNeural;
              }
-@@ -8122,7 +8243,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8122,7 +8244,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              ImGui::SameLine(0.0f, 6.0f);
  
@@ -13899,7 +14341,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              {
                  Config::Instance()->SharpnessShader = SharpenShader::OptiSharpen;
              }
-@@ -8133,7 +8254,12 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8133,7 +8255,12 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
              ImGui::Spacing();
  
              // Only means something while Neural Rendering runs after the upscaler, on D3D12
@@ -13912,7 +14354,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              {
                  const bool afterNrApi = State::Instance().api == API::DX12;
  
-@@ -8446,6 +8572,15 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8446,6 +8573,15 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
          auto maxSliderLimit = config->ExtendedLimits.value_or_default() ? 6.0f : 3.0f;
  
          ImGui::SeparatorText("Upscale Ratio Override");
@@ -13928,7 +14370,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
          if (bool upOverride = config->UpscaleRatioOverrideEnabled.value_or_default();
              Ui::Checkbox("Override all", &upOverride))
-@@ -8621,7 +8756,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8621,7 +8757,7 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                  if (currentFeature != nullptr && !currentFeature->IsFrozen())
                  {
                      ImGui::Text("Output Scaling is %s, Target Res: %dx%d (%.2f)\nJitter Count: %d",
@@ -13937,7 +14379,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
                                  (uint32_t) (currentFeature->DisplayWidth() * _ssRatio),
                                  (uint32_t) (currentFeature->DisplayHeight() * _ssRatio),
                                  ((float) currentFeature->DisplayWidth() * _ssRatio) /
-@@ -8641,6 +8776,9 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8641,6 +8777,9 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
  
              // AutoExposure is always enabled for XeSS with native Dx11
              bool autoExposureDisabled = state.api == API::DX11 && currentBackend == Upscaler::XeSS;
@@ -13947,7 +14389,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              ImGui::BeginDisabled(autoExposureDisabled);
  
              if (bool autoExposure = currentFeature->AutoExposure(); Ui::Checkbox("Auto Exposure", &autoExposure))
-@@ -8651,7 +8789,11 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
+@@ -8651,7 +8790,11 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
              ShowResetButton(&config->AutoExposure, "R");
              ShowHelpMarker("Some Unreal Engine games need this\n\n"
                             "Try using if colours flickering or\n"
@@ -13960,7 +14402,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
              ImGui::EndDisabled();
  
-@@ -8980,6 +9122,53 @@ void MenuCommon::RenderAdvancedSettings(RenderMenuContext& ctx)
+@@ -8980,6 +9123,53 @@ void MenuCommon::RenderAdvancedSettings(RenderMenuContext& ctx)
      }
  }
  
@@ -14014,7 +14456,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  void MenuCommon::RenderLoggingSettings(RenderMenuContext& ctx)
  {
      auto config = ctx.config;
-@@ -9037,6 +9226,81 @@ static std::filesystem::path ThemesFolder()
+@@ -9037,6 +9227,81 @@ static std::filesystem::path ThemesFolder()
             L"themes";
  }
  
@@ -14096,7 +14538,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
  {
      auto config = ctx.config;
-@@ -9104,6 +9368,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9104,6 +9369,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
  
          ImGui::BeginDisabled(accentLocked);
  
@@ -14104,7 +14546,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          ImGui::Text("Presets:");
          ImGui::SameLine(0.0f, 6.0f);
  
-@@ -9288,7 +9553,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9288,7 +9554,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
                                   config->MenuAccentColorG.value_or_default(),
                                   config->MenuAccentColorB.value_or_default() };
  
@@ -14113,7 +14555,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          {
              config->MenuAccentColorR = accentColor[0];
              config->MenuAccentColorG = accentColor[1];
-@@ -9316,6 +9581,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9316,6 +9582,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
  
          ImGui::BeginDisabled(themed);
  
@@ -14121,7 +14563,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          ImGui::Text("Presets:");
          ImGui::SameLine(0.0f, 6.0f);
  
-@@ -9488,7 +9754,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9488,7 +9755,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
          float bgColor[3] = { config->MenuBGColorR.value_or_default(), config->MenuBGColorG.value_or_default(),
                               config->MenuBGColorB.value_or_default() };
  
@@ -14130,7 +14572,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          {
              config->MenuBGColorR = bgColor[0];
              config->MenuBGColorG = bgColor[1];
-@@ -9526,77 +9792,9 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9526,77 +9793,9 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
  
          ImGui::Spacing();
          ImGui::SeparatorText("Theme");
@@ -14210,7 +14652,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          // The labels stay English ASCII: the Chinese font is only loaded with Language=zh, so a native
          // name would draw as boxes in the other modes. Picking a language switches the lookup at once
          // (on only when the font is ready); the fonts and the Compact view read the language at start.
-@@ -9631,13 +9829,14 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
+@@ -9631,13 +9830,14 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
                  "Menu language. English applies at once; Chinese after restarting the game (the font and the "
                  "Compact view load at start).");
          }
@@ -14226,7 +14668,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          }
  
          if (const std::string& problem = CompactView::ThemeProblem(); !problem.empty())
-@@ -10305,6 +10504,23 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
+@@ -10305,6 +10505,23 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
          render(ctx);
          ScopedCollapsingHeader::OpenNextHeader = false;
      };
@@ -14250,7 +14692,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
      switch (page)
      {
-@@ -10339,6 +10555,9 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
+@@ -10339,6 +10556,9 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
          section(RenderKeybindSettings, true);
          break;
      case Page::Misc:
@@ -14260,7 +14702,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          section(RenderQuirksSettings, true);
          section(RenderAdvancedSettings, true);
          section(RenderLoggingSettings, true);
-@@ -10387,6 +10606,8 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
+@@ -10387,6 +10607,8 @@ void MenuCommon::RenderPage(RenderMenuContext& ctx, MenuPages::Page page)
      }
  }
  
@@ -14269,7 +14711,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
  {
      using MenuPages::Page;
-@@ -10402,7 +10623,11 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
+@@ -10402,7 +10624,11 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
      if (!pageLoaded)
      {
          pageLoaded = true;
@@ -14281,7 +14723,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          nrOpen = MenuPages::IsNeuralRendering(page);
          lastDrawnPage = page;
      }
-@@ -10431,20 +10656,23 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
+@@ -10431,20 +10657,23 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
      // Navigation pane.
      // Modern borderless panes need the flag to keep their window padding.
      const bool modern = MenuStyle::IsModern();
@@ -14309,7 +14751,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      {
          // The rows touch each other, so the whole list fits at 960x680 with Neural Rendering open
          if (framed)
-@@ -10588,13 +10816,14 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
+@@ -10588,13 +10817,14 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
      // item is the child's title bar, which has no height.
      const ImVec2 navMin = ImGui::GetItemRectMin(), navMax = ImGui::GetItemRectMax();
  
@@ -14325,7 +14767,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
      if (framed)
          FullMenu::PopPaneColours();
-@@ -10615,6 +10844,73 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
+@@ -10615,6 +10845,73 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
          FullMenu::NotePanes(navMin, navMax, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
  }
  
@@ -14399,7 +14841,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  void MenuCommon::RenderMainMenuGraphs(RenderMenuContext& ctx)
  {
      auto& state = ctx.state;
-@@ -10648,72 +10944,11 @@ void MenuCommon::RenderMainMenuGraphs(RenderMenuContext& ctx)
+@@ -10648,72 +10945,11 @@ void MenuCommon::RenderMainMenuGraphs(RenderMenuContext& ctx)
              ImGui::Text("Upscaler");
  
              ImGui::SameLine();
@@ -14474,7 +14916,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
                  ImGui::EndTooltip();
              }
  
-@@ -10730,6 +10965,8 @@ void MenuCommon::RenderMainMenuGraphs(RenderMenuContext& ctx)
+@@ -10730,6 +10966,8 @@ void MenuCommon::RenderMainMenuGraphs(RenderMenuContext& ctx)
      }
  }
  
@@ -14483,7 +14925,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
  {
      auto& state = ctx.state;
-@@ -10826,18 +11063,7 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
+@@ -10826,18 +11064,7 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
      ImGui::SameLine(0.0f, 6.0f);
  
      if (Ui::Button("Close"))
@@ -14503,7 +14945,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
  
      ImGui::SameLine(0.0f, 6.0f);
  
-@@ -10846,9 +11072,6 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
+@@ -10846,9 +11073,6 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
  
      ImGui::SetItemTooltip("%s", "A small panel with the controls you change while playing.");
  
@@ -14513,7 +14955,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      ImGui::SameLine();
  
      auto textSize = ImGui::CalcTextSize("Open Wiki (?)");
-@@ -10881,6 +11104,14 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
+@@ -10881,6 +11105,14 @@ void MenuCommon::RenderMainMenuBottomBar(RenderMenuContext& ctx)
          ImGui::Spacing();
      }
  
@@ -14528,7 +14970,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      if (lastPosition.x < -900.0f || (lastPosition.x >= winPos.x - 1.0f && lastPosition.y >= winPos.y - 1.0f &&
                                       lastPosition.x <= winPos.x + 1.0f && lastPosition.y <= winPos.y + 1.0f))
      {
-@@ -11163,9 +11394,9 @@ static CompactView::Look ThemeLook(Config* config)
+@@ -11163,9 +11395,9 @@ static CompactView::Look ThemeLook(Config* config)
  
      // Themes with follow_accent use the menu's accent colour
      look.accent = true;
@@ -14541,7 +14983,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      return look;
  }
  
-@@ -11494,6 +11725,25 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
+@@ -11494,6 +11726,25 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
              std::make_unique<std::decay_t<decltype(IdentifyGpu::getPrimaryGpu())>>(IdentifyGpu::getPrimaryGpu());
      }
  
@@ -14567,7 +15009,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      // Overlay font
      if (config->UseHQFont.value_or_default())
          ImGui::PushFontSize(std::round(menuResScale * fontSize));
-@@ -11542,14 +11792,26 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
+@@ -11542,14 +11793,26 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
          return;
      }
  
@@ -14596,7 +15038,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      // The window can't scroll, so every size it takes (first use, rescale, drag, minimum) stays on screen.
      const ImVec2 maxSize { ctx.io.DisplaySize.x > 0.0f ? ctx.io.DisplaySize.x * 0.95f : FLT_MAX,
                             ctx.io.DisplaySize.y > 0.0f ? ctx.io.DisplaySize.y * 0.95f : FLT_MAX };
-@@ -11581,7 +11843,7 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
+@@ -11581,7 +11844,7 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
      // Main menu window
      if (windowTitle.empty())
      {
@@ -14605,7 +15047,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
                               state.gameName.empty() ? "" : StrFmt("- %s", state.gameName.c_str()).c_str(),
                               (state.detectedQuirks.size() > 0) ? "(Q)" : "", state.isOptiPatcherSucceed ? "(OP)" : "");
      }
-@@ -11598,7 +11860,8 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
+@@ -11598,7 +11861,8 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
      else
          FullMenu::Before(false, CompactView::Look {}, lastWindowSize, "F5", std::string(), framedFlags);
  
@@ -14615,7 +15057,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
      FullMenu::Opened(mainOpen);
  
      if (mainOpen)
-@@ -11612,6 +11875,14 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
+@@ -11612,6 +11876,14 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
              config->MenuHeight = windowSize.y / menuResScale;
          }
  
@@ -14630,7 +15072,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          // Header/status messages shown above the navigation and page panes.
          const float noticeTop = ImGui::GetCursorScreenPos().y;
          const int drawnBefore = ImGui::GetWindowDrawList()->VtxBuffer.Size;
-@@ -11625,8 +11896,16 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
+@@ -11625,8 +11897,16 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
          // Diagnostics and footer actions below the page, full width.
          const float footerTop = ImGui::GetCursorPosY();
          FullMenu::FootBegin();
@@ -14649,7 +15091,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          FullMenu::FootEnd();
          mainMenuFooterHeight = ImGui::GetCursorPosY() - footerTop;
  
-@@ -11852,12 +12131,16 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
+@@ -11852,12 +12132,16 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
  
      if (io.Fonts->Fonts.empty())
      {
@@ -14667,7 +15109,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
          bool chineseFontOk = false;
  
          if (Config::Instance()->UseHQFont.value_or_default())
-@@ -11952,6 +12235,13 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
+@@ -11952,6 +12236,13 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
                  // Modern style text; Hack stays loaded for the live numbers.
                  gInterFont = atlas->AddFontFromMemoryCompressedBase85TTF(inter_compressed_compressed_data_base85,
                                                                           fontSize, &fontConfig);
@@ -14681,7 +15123,7 @@ index 8023616eb4c4bf7f6afabfb13943a3be1b834750..2ded65a1f4ccb8e535c8abc5712db43d
              }
  
              io.FontDefault = gClassicFont;
-@@ -11986,8 +12276,13 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
+@@ -11986,8 +12277,13 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
  
          // Translation is only allowed on with the font in place (EffectiveOn). The ini was read before
          // this ran, so the switch is applied again now that the font state is known.
@@ -15194,6 +15636,74 @@ index ee6dceae778fa96b56c0e86760bb6a34bc3e5795..d55224c7f8e47e2e2510bb599832b09b
  
          // if already hooked
          if (_slPCLSetMarker != nullptr)
+diff --git a/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.cpp b/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.cpp
+index 33960574cf11b0a707022d720f03b6a276af1f0e..84a06820455dcb0d862b7999d51a9f1020ac5952 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.cpp
++++ b/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.cpp
+@@ -243,6 +243,31 @@ bool DlssNrSceneCut_Vk::TakeOldest(Answer& out)
+ {
+     out = Answer {};
+ 
++#ifdef F5_LINUX
++    for (; _init && _taken < _detects; ++_taken)
++    {
++        const uint64_t next = _taken + 1;
++        const uint32_t at = (uint32_t) (next % kReadbackSlots);
++        // Two words, the second written last or at once: both have to be there
++        const uint32_t flag = __atomic_load_n(&_mapped[at * 2], __ATOMIC_ACQUIRE);
++        const uint32_t bits = __atomic_load_n(&_mapped[at * 2 + 1], __ATOMIC_ACQUIRE);
++
++        if (flag == kSentinel || bits == kSentinel)
++        {
++            if (_detects - next < kReadbackLag)
++                return false; // not written yet
++            continue;         // never executed
++        }
++
++        _taken = next;
++        _clearConfirmed = true;
++        out.cut = flag != 0;
++        std::memcpy(&out.divergence, &bits, sizeof(float));
++        out.detect = next;
++        return true;
++    }
++    return false;
++#else
+     if (!_init || _detects < kReadbackLag)
+         return false;
+ 
+@@ -268,6 +293,7 @@ bool DlssNrSceneCut_Vk::TakeOldest(Answer& out)
+     std::memcpy(&out.divergence, &bits, sizeof(float));
+     out.detect = detect;
+     return true;
++#endif
+ }
+ 
+ bool DlssNrSceneCut_Vk::DetectColor(VkCommandBuffer cmd, VkImageView color, VkImageLayout layout, uint32_t width,
+diff --git a/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.h b/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.h
+index 1435f153fd682d7f71448c4de34edad0f50b7b09..5b05de4c20ba870500af57250066a1aa5e26f37f 100644
+--- a/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.h
++++ b/OptiScaler/shaders/dlssnr/DlssNrSceneCut_Vk.h
+@@ -35,7 +35,8 @@ class DlssNrSceneCut_Vk : public Shader_Vk
+     // Forget the last frame (a skipped evaluate, a reset the caller knows of): the next detect only stores.
+     void Reset() { _prevValid = false; }
+ 
+-    // The answer of the detect kReadbackLag detects ago, read before DetectColor writes over the slot after it. False
++    // Linux: the oldest answer not taken yet, as soon as the card has written it; after kReadbackLag detects it is given
++    // up. Elsewhere: the answer of the detect kReadbackLag detects ago, read before DetectColor writes over the slot after it. False
+     // when there is none (too early, never executed, the detector was remade since).
+     struct Answer
+     {
+@@ -55,6 +56,9 @@ class DlssNrSceneCut_Vk : public Shader_Vk
+     uint64_t Detects() const { return _detects; }
+ 
+   private:
++#ifdef F5_LINUX
++    uint64_t _taken = 0; // the last detect whose answer was taken or given up
++#endif
+     struct Constants // the cbuffer S of SceneCut_Hlsl.h
+     {
+         uint32_t sizeX, sizeY;
 diff --git a/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp b/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp
 index d971114bd65b3a0eb95e27d01bb8f5c34a650076..e8b2b24fcec519a57aff8a05e77b5a01ce84abe2 100644
 --- a/OptiScaler/shaders/dlssnr/DlssNrSpatial_Vk.cpp

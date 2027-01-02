@@ -67,7 +67,7 @@ void F5Steady::Drop()
     vkDestroyDescriptorPool(g.d, g.pool, nullptr); vkDestroyPipeline(g.d, g.pipe, nullptr); vkDestroyPipelineLayout(g.d, g.layout, nullptr); vkDestroyDescriptorSetLayout(g.d, g.sets, nullptr); vkDestroySampler(g.d, g.sampler, nullptr); g = {};
 }
 
-bool F5Steady::Run(const F5Seam& s, float keep, float white, bool sharp)
+bool F5Steady::Run(const F5Seam& s, float keep, float white, bool sharp, bool cut)
 {
     if (keep <= 0) { g.filled = false; if (g.w && ++g.idle > 600) { for (auto& i : g.held) Free(i); g.w = g.h = 0; } return false; } // long unused: no frame in flight reads them
     g.idle = 0;
@@ -75,7 +75,7 @@ bool F5Steady::Run(const F5Seam& s, float keep, float white, bool sharp)
     if (!g.d && !Make(s)) { LOG_ERROR("stability is off for this session"); g.failed = true; return false; }
     if (g.wait && g.wait--) return false;
     if (!Hold(s)) { LOG_WARN("stability has no memory for its pictures; it is tried again shortly"); for (auto& i : g.held) Free(i); g.w = g.h = 0; g.wait = 300; return false; }
-    const auto now = std::chrono::steady_clock::now(); const bool still = !s.motionScale[0] && !s.motionScale[1], fresh = !g.filled || s.reset || still || now - g.at > std::chrono::milliseconds(300); g.at = now; // still: the host had no vectors for this picture and says so with a scale of zero
+    const auto now = std::chrono::steady_clock::now(); const bool still = !s.motionScale[0] && !s.motionScale[1], fresh = !g.filled || s.reset || cut || still || now - g.at > std::chrono::milliseconds(300); g.at = now; // still: the host had no vectors for this picture and says so with a scale of zero
     const auto &last = g.held[g.turn & 1], &next = g.held[~g.turn & 1]; const VkDescriptorSet set = g.set[g.turn++ % kSets];
     constexpr auto general = VK_IMAGE_LAYOUT_GENERAL, read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     auto turn = [&](VkImage i, VkImageLayout from, VkImageLayout to)

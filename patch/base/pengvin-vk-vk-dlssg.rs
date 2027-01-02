@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use pengvin_probe::{Condvar, Mutex};
+use pengvin_probe::{Condvar, Mutex, MutexGuard};
 
 use super::VkError;
 use super::context::VkContext;
@@ -47,7 +47,7 @@ macro_rules! once {
 }
 
 #[track_caller]
-fn lock<T>(mutex: &Mutex<T>) -> pengvin_probe::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -285,6 +285,27 @@ pub fn set_frame_catch_up(on: bool) {
     FRAME_CATCH_UP.store(1 + u8::from(on), Ordering::Relaxed);
 }
 static DEVICE_READY: AtomicBool = AtomicBool::new(false);
+static RESIDENT_NGX_FEATURES: AtomicUsize = AtomicUsize::new(0);
+
+fn streaming_reserve_for(driver: u32, capacity: u64, mode: Option<Mode>, resident: bool) -> u64 {
+    // 1440p FG alone measured 735 MiB. Leave room for larger 4K working images and the
+    // feature's creation peak before streaming can occupy the roughly 1.5 GiB pager share.
+    if !resident && matches!(mode, Some(Mode::Full | Mode::Lite))
+        && driver == VK_DRIVER_ID_MESA_NVK && (11 << 30..13 << 30).contains(&capacity)
+    {
+        1536 << 20
+    } else {
+        0
+    }
+}
+
+/// The feature needs the first prepared frame's render size. Protect its memory from streaming
+/// while it is still pending, including after retirement if generation is still requested.
+pub(crate) fn streaming_reserve(driver: u32, capacity: u64) -> u64 {
+    let ready = DEVICE_READY.load(Ordering::Acquire) && !GAVE_UP.load(Ordering::Acquire);
+    let mode = ready.then(mode).flatten();
+    streaming_reserve_for(driver, capacity, mode, RESIDENT_NGX_FEATURES.load(Ordering::Acquire) != 0)
+}
 
 fn provider_up(mode: Mode) -> bool {
     match mode {
@@ -676,6 +697,8 @@ type Populate = unsafe extern "C" fn(*mut c_void) -> u32;
 type CreateFeature = unsafe extern "C" fn(VkDevice, VkCommandBuffer, i32, *mut c_void, *mut *mut c_void) -> u32;
 type EvaluateFeature = unsafe extern "C" fn(VkCommandBuffer, *const c_void, *mut c_void, *const c_void) -> u32;
 type ReleaseFeature = unsafe extern "C" fn(*mut c_void) -> u32;
+/// The motion's and depth's size, the picture's, five formats (colour, motion, depth, scene without HUD, HUD or 0), and where the bytes go.
+type EstimateVram = unsafe extern "C" fn(u32, u32, u32, u32, u32, u32, u32, u32, u32, *mut usize) -> u32;
 type SetUuid = unsafe extern "C" fn(*const u8);
 
 struct Library {
@@ -684,6 +707,19 @@ struct Library {
     release: ReleaseFeature,
     /// `DLSSG.MultiFrameCountMax`: the most frames one title frame may generate (none when not reported).
     multi_frame_max: Option<u32>,
+    /// `DLSSG.EstimateVRAMCallback`, when the library has it.
+    estimate: Option<EstimateVram>,
+}
+
+impl Library {
+    /// How many bytes of card memory NVIDIA expects the full model to take.
+    fn estimate(&self, size: [u32; 2], format: VkFormat, render: [u32; 2]) -> Option<u64> {
+        let (color, motion, depth) = (format, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_D32_SFLOAT);
+        let mut bytes = 0;
+        // SAFETY: the library's callback, by its C signature; it writes the one value.
+        let r = unsafe { self.estimate?(render[0], render[1], size[0], size[1], color, motion, depth, color, 0, &mut bytes) };
+        (ngx_ok(r) && bytes != 0).then_some(bytes as u64)
+    }
 }
 
 fn dl_error() -> String {
@@ -759,6 +795,7 @@ fn load(ctx: &'static VkContext, folder: &Path) -> Result<Library, String> {
                 evaluate: symbol(lib, c"NVSDK_NGX_VULKAN_EvaluateFeature")?,
                 release: symbol(lib, c"NVSDK_NGX_VULKAN_ReleaseFeature")?,
                 multi_frame_max: None,
+                estimate: None,
             },
         )
     };
@@ -793,9 +830,12 @@ fn load(ctx: &'static VkContext, folder: &Path) -> Result<Library, String> {
     // SAFETY: the library fills our parameter object.
     let r = unsafe { populate(caps.as_ptr()) };
     library.multi_frame_max = caps.get(c"DLSSG.MultiFrameCountMax").and_then(Value::as_u64).map(|v| v.min(u64::from(u32::MAX)) as u32);
+    library.estimate = caps.get(c"DLSSG.EstimateVRAMCallback").and_then(<*mut c_void>::from_value).filter(|f| !f.is_null())
+        // SAFETY: the library's own function of that name, by its C signature.
+        .map(|f| unsafe { std::mem::transmute::<*mut c_void, EstimateVram>(f) });
     let wanted_caps = ["DLSSG.MultiFrameCountMax", "FrameGeneration.Available", "FrameGeneration.NeedsUpdatedDriver"];
     let caps: Vec<_> = caps.numbers().into_iter().filter(|(k, _)| wanted_caps.contains(&k.as_str())).collect();
-    tracing::info!(library = %path.display(), nvml = %nvml_path.display(), populate = format_args!("{r:#x}"), ?caps,
+    tracing::info!(library = %path.display(), nvml = %nvml_path.display(), populate = format_args!("{r:#x}"), ?caps, estimates = library.estimate.is_some(),
         uuid = ?uuid, "NVIDIA frame generation: the library is loaded and NGX initialised on PengVIn's device");
     Ok(library)
 }
@@ -1088,7 +1128,7 @@ impl<T, M: Copy> Ring<T, M> {
     }
 }
 
-const RETIRE_AFTER: u64 = 8;
+pub(super) const RETIRE_AFTER: u64 = 8;
 
 struct Retired<T> {
     entries: Vec<(u64, Arc<T>)>,
@@ -1148,6 +1188,7 @@ fn release_inputs() {
     for inputs in old.slots.into_iter().flatten() {
         retire(inputs);
     }
+    rain::release();
 }
 
 /// Copies the depth and motion vectors the title gave its upscaler into images of ours, in the title's command
@@ -1222,7 +1263,11 @@ pub fn prepare(
     drop(ring);
     crate::console_side::hold(cmd, Arc::clone(&inputs));
     let layouts = [&inputs.depth, &inputs.motion].map(|image| {
-        image_barrier(image.image, image.range(), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL)
+        let mut range = image.range();
+        if image.format == VK_FORMAT_D32_SFLOAT_S8_UINT {
+            range.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        image_barrier(image.image, range, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL)
     });
     barrier(ctx, cmd, &layouts);
     copy(ctx, cmd, depth.image, inputs.depth.image, depth_aspect, depth_size);
@@ -1239,7 +1284,7 @@ pub(super) use motion::{TitleMotion, take_motion};
 
 mod warp;
 pub(super) use warp::warp_enabled;
-pub(super) use warp::{WarpInput, take_warp};
+pub(super) use warp::{WarpInput, release_warp, take_warp};
 
 pub fn enqueued(queue: usize, cmds: &[VkCommandBuffer]) {
     if warp::RECORDING.load(Ordering::Acquire) {
@@ -1409,6 +1454,7 @@ fn camera_matrices(now: &Prepare, before: Option<&Prepare>, aspect: f32) -> Came
 // ---------------------------------------------------------------------------------------------- the feature
 
 struct Feature {
+    mode: Mode,
     library: &'static Library,
     handle: *mut c_void,
     size: [u32; 2],
@@ -1427,7 +1473,8 @@ fn nvk_vram_free(ctx: &'static VkContext) -> Option<u64> {
 }
 
 impl Feature {
-    fn create(ctx: &'static VkContext, library: &'static Library, mode: Mode, size: [u32; 2], format: VkFormat, render: [u32; 2], pq: bool) -> Result<Self, String> {
+    /// `ngx` is let go before the wait for the card, which may need a list that another thread still records with NGX.
+    fn create(ctx: &'static VkContext, library: &'static Library, mode: Mode, size: [u32; 2], format: VkFormat, render: [u32; 2], pq: bool, ngx: Option<MutexGuard<'static, ()>>) -> Result<Self, String> {
         let mut params = Params::new();
         params.u32(c"CreationNodeMask", 1);
         params.u32(c"VisibilityNodeMask", 1);
@@ -1457,6 +1504,7 @@ impl Feature {
             }
             // SAFETY: NGX's create on PengVIn's device, recording into a command buffer of ours.
             code = unsafe { (library.create)(ctx.device, super::tape::driver(cmd), NGX_FEATURE_FRAME_GENERATION, params.as_ptr(), &mut handle) };
+            drop(ngx);
             if nvk {
                 eprintln!("NVK: DLSS-G creation returned {code:#x}");
             }
@@ -1477,7 +1525,10 @@ impl Feature {
         tracing::info!(?size, format, ?render, ?mode, ms = started.elapsed().as_millis() as u64,
             ?free_before_mib, ?free_after_mib,
             "Frame generation: the feature is made");
-        Ok(Self { library, handle, size, format, render, pq, cut, params })
+        if matches!(mode, Mode::Full | Mode::Lite) {
+            RESIDENT_NGX_FEATURES.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(Self { mode, library, handle, size, format, render, pq, cut, params })
     }
 
     fn fits(&self, size: [u32; 2], format: VkFormat, render: [u32; 2], pq: bool) -> bool {
@@ -1488,6 +1539,9 @@ impl Feature {
 
 impl Drop for Feature {
     fn drop(&mut self) {
+        if matches!(self.mode, Mode::Full | Mode::Lite) {
+            RESIDENT_NGX_FEATURES.fetch_sub(1, Ordering::AcqRel);
+        }
         // SAFETY: our handle, after the queue that ran its evaluations went idle (see where features are dropped).
         let r = unsafe { (self.library.release)(self.handle) };
         tracing::info!(code = format_args!("{r:#x}"), "Frame generation: the feature is released");
@@ -1851,7 +1905,10 @@ struct PacerState {
     room: Option<usize>,
     /// First unreported error waiting for a batch or presenting one of its images.
     error: Option<VkError>,
-    /// The screen's refresh period on a swapchain, as the window system learned it from the compositor.
+    /// The fixed mode at swapchain creation, when every output agrees.
+    fixed_period: Option<Duration>,
+    reported_period: Option<Duration>,
+    /// The screen's refresh period used to pace this swapchain.
     refresh: Option<(VkSwapchainKHR, Duration)>,
     /// That screen refreshes when a present comes: spacing presents evenly is all it needs, slots would only round them.
     variable: bool,
@@ -2517,6 +2574,29 @@ impl Pacer {
         if p.domain.is_some() && (state.refresh(p.swapchain).is_none() || state.unread >= 256 || state.kind.found.is_some()) {
             state.unread = 0;
             if let Some(super::shown::Refresh { period, variable }) = super::shown::refresh_now(&guard, ctx, p.swapchain) {
+                // A desktop can keep reporting a mode the new driver could not set.
+                // A later mode change invalidates the snapshot taken at swapchain creation.
+                if state.reported_period.replace(period).is_some_and(|old| old != period) || variable {
+                    state.fixed_period = None;
+                }
+                // A virtual output may have no DRM connector. Try the kernel's period only if the
+                // gaps on screen contradict the desktop's, and discard it if they contradict both.
+                let period = if let Some(fixed) = state.fixed_period
+                    && fixed.abs_diff(period) > period / 100
+                    && let Some(current) = state.refresh(p.swapchain)
+                {
+                    if state.kind.found != Some(true) {
+                        current
+                    } else if current == fixed {
+                        state.fixed_period = None;
+                        period
+                    } else {
+                        tracing::info!(reported = ?period, kernel = ?fixed, "Frame generation: using the kernel's fixed refresh");
+                        fixed
+                    }
+                } else {
+                    period
+                };
                 // This presenter bypasses the normal present-wait thread's display updates.
                 crate::pacing::policy().set_menu_refresh(period.as_nanos() as u64);
                 if state.refresh(p.swapchain) != Some(period) {
@@ -2632,11 +2712,11 @@ enum Backend {
 }
 
 impl Backend {
-    fn fits(&self, size: [u32; 2], picture: [u32; 2], format: VkFormat, render: [u32; 2], flags: u32, pq: bool) -> bool {
+    fn fits(&self, size: [u32; 2], picture: [u32; 2], format: VkFormat, render: [u32; 2], flags: u32, pq: bool, frames: usize) -> bool {
         match self {
             Backend::Ngx(feature) => feature.fits(picture, format, render, pq),
-            Backend::Xe(xe) => xe.fits(render, flags),
-            Backend::Apex(apex) => apex.fits(picture, format, render, pq),
+            Backend::Xe(xe) => xe.fits(render, flags, frames),
+            Backend::Apex(apex) => apex.fits(picture, format, pq),
             Backend::Fsr(fsr) => fsr.fits(size, format, render, pq),
         }
     }
@@ -3011,7 +3091,7 @@ impl Generator {
     }
 
     fn picture(&self, window: [u32; 2], picture: Option<[f32; 4]>) -> Picture {
-        let own = picture.filter(|_| matches!(self.mode, Mode::Full | Mode::Lite));
+        let own = picture.filter(|_| matches!(self.mode, Mode::Full | Mode::Lite | Mode::Apex));
         own.map_or(Picture { at: [0, 0], size: window }, |p| Picture::new(p, window))
     }
 
@@ -3027,15 +3107,21 @@ impl Generator {
         PRESENTED.store(values.map_or(0, |(_, shown)| shown), Ordering::Release);
     }
 
-    fn defer_ngx(&self, images_ready: bool) -> bool {
+    /// How much card memory has to be free on NVK before DLSS-G is made.
+    fn ngx_need(&self, size: [u32; 2], format: VkFormat, render: [u32; 2]) -> Option<u64> {
         if self.ctx.driver_id != VK_DRIVER_ID_MESA_NVK {
-            return false;
+            return None;
         }
-        let need = match self.mode {
-            Mode::Full => 384 << 20,
-            Mode::Lite => 256 << 20,
-            _ => return false,
-        };
+        match self.mode {
+            // It takes a little more than the estimate, and the title goes on allocating beside it.
+            Mode::Full => Some(self.library.and_then(|l| l.estimate(size, format, render)).map_or(384 << 20, |bytes| bytes + (128 << 20))),
+            Mode::Lite => Some(256 << 20),
+            _ => None,
+        }
+    }
+
+    fn defer_ngx(&self, need: Option<u64>, images_ready: bool) -> bool {
+        let Some(need) = need else { return false };
         let Some(free) = nvk_vram_free(self.ctx) else { return false };
         if free >= need {
             return false;
@@ -3062,11 +3148,12 @@ impl Generator {
             && self.direct_scene == drawn_into
             && self.backbuffer.as_ref().is_some_and(|b| b.fits(size, scene))
             && self.outputs.len() == outputs && self.outputs.iter().all(|o| o.fits(size, format));
-        if images_fit && self.backend.as_ref().is_some_and(|b| b.fits(size, picture, format, render, flags, pq)) {
+        if images_fit && self.backend.as_ref().is_some_and(|b| b.fits(size, picture, format, render, flags, pq, self.frames)) {
             return Ok(Some(false));
         }
+        let need = self.ngx_need(picture, format, render);
         let replacing_images = !images_fit && (self.backbuffer.is_some() || !self.outputs.is_empty());
-        if self.backend.is_none() && !replacing_images && self.defer_ngx(images_fit) {
+        if self.backend.is_none() && !replacing_images && self.defer_ngx(need, images_fit) {
             return Ok(None);
         }
         // Never smaller than before: dynamic resolution moves the render size up and down.
@@ -3086,7 +3173,7 @@ impl Generator {
             self.backbuffer = None;
             self.direct_scene = false;
             self.outputs.clear();
-            if self.defer_ngx(false) {
+            if self.defer_ngx(need, false) {
                 return Ok(None);
             }
             let usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -3102,14 +3189,16 @@ impl Generator {
             }
         }
         self.unsubmitted = false;
-        if self.defer_ngx(true) {
+        // DLSS may be setting up Ray Reconstruction on another thread, and what that takes has to count in this check.
+        let ngx = need.map(|_| super::ngx::lock());
+        if self.defer_ngx(need, true) {
             return Ok(None);
         }
         self.backend = Some(match (self.mode, self.library) {
             (Mode::Fsr, _) => Backend::Fsr(super::framegen::mfg::Engine::new(self.ctx, size, format, render, pq).map_err(VkError::Unsupported)?),
             (Mode::Apex, _) => Backend::Apex(apex::Engine::new(self.ctx, picture, format, render, pq).map_err(VkError::Unsupported)?),
-            (_, Some(library)) => Backend::Ngx(Feature::create(self.ctx, library, self.mode, picture, format, render, pq).map_err(VkError::Unsupported)?),
-            _ => Backend::Xe(xefg::Engine::new(self.ctx, size, (scene, drawn_into), format, render, flags, self.in_flight.len()).map_err(VkError::Unsupported)?),
+            (_, Some(library)) => Backend::Ngx(Feature::create(self.ctx, library, self.mode, picture, format, render, pq, ngx).map_err(VkError::Unsupported)?),
+            _ => Backend::Xe(xefg::Engine::new(self.ctx, size, (scene, drawn_into), format, render, flags, self.in_flight.len(), self.frames).map_err(VkError::Unsupported)?),
         });
         use crate::settings::FsrMotion;
         let correction = crate::settings::settings().fsr_motion;
@@ -3401,7 +3490,7 @@ impl Generator {
                     settle();
                     made += 1;
                 }) {
-                    xefg::failed(&why);
+                    xefg::frame_failed(xe.xmx, &why);
                 }
                 made
             }
@@ -3441,8 +3530,8 @@ impl Generator {
                 })
             }
         };
-        // DLSS-G has filled every image already, with the rendered frame where it made none.
-        if made < generated.len() && !matches!(backend, Backend::Ngx(_)) {
+        // DLSS-G and Apex NR have filled every image already, with the rendered frame where they made none.
+        if made < generated.len() && !matches!(backend, Backend::Ngx(_) | Backend::Apex(_)) {
             // Substitute frames still carry the HUD when generation fails so the HUD does not flicker out.
             if let (Some(view), Some(&scratch)) = (ui(made), sources.first()) {
                 settle();
@@ -3607,7 +3696,7 @@ impl Generator {
                     emit(made, generated[made], true);
                     made += 1;
                 }) {
-                    xefg::failed(&why);
+                    xefg::frame_failed(xe.xmx, &why);
                 }
                 // A skipped pair still needs a real frame in every acquired image.
                 for (k, &image) in generated.iter().enumerate().skip(made) {
@@ -3760,6 +3849,12 @@ impl Generator {
 
     pub(crate) fn prefers_dedicated_present(&self) -> bool {
         prefer_dedicated(self.mode, crate::settings::settings().fsr_graphics_present)
+    }
+
+    pub(crate) fn set_fixed_period(&self, period: Option<Duration>) {
+        let mut state = lock(&self.pacer.state);
+        state.fixed_period = period;
+        state.reported_period = None;
     }
 
     pub(crate) fn set_dedicated_present(&self, on: bool) {

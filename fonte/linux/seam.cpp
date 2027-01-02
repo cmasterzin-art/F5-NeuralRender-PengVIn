@@ -18,6 +18,7 @@
 #include "f5_amd.h"
 #include "f5_host.h"
 #include "f5_model.h"
+#include "f5_report.h"
 #include "f5_seam.h"
 #include "meter.h"
 #include "probe.h"
@@ -131,11 +132,21 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
         if (g_seen != s->device)
         {
             g_seen = s->device; DlssNr::VkExt::NoteDevice(s->device, s->writesWithoutFormat != 0); state.VulkanInstance = s->instance;
+            { VkPhysicalDeviceDriverProperties d { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES }; VkPhysicalDeviceProperties2 p { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &d }; vkGetPhysicalDeviceProperties2(s->gpu, &p); F5Report::Driver(std::format("{} {}", d.driverName, d.driverInfo)); }
             F5Host::SetGpu({ s->vendorId, s->deviceId, (size_t) s->vram, s->gpuName });
             DropEffects(); F5Steady::Drop(); F5Probe::Drop(); F5Meter::Drop(); LOG_INFO("host upscaler: {}x{} -> {}x{}, colour format {}, motion format {}, create flags {:#x}", s->render[0], s->render[1], s->output[0], s->output[1], (int) s->colour.format, (int) s->motion.format, s->createFlags);
         }
         F5Host::RestMemory(s->device, false); DeferredRelease::Collect();
         const bool on = cfg->DlssNrEnabled.value_or_default();
+        // A picture of the title's own, once: at the first of its upscaler's two calls. One that is presented again or generated has none. A title without
+        // an upscaler is seen at the present alone.
+        if (on)
+        {
+            static bool counted = false; static long long upscaled = -4000000000; bool own = false;
+            if (s->before == 2) own = came - upscaled > 1000000000 && (s->motionScale[0] || s->motionScale[1]);
+            else { own = s->before == 1 || !counted; counted = s->before == 1; upscaled = came; }
+            if (own) DlssNr::PaceFrameVk();
+        }
         // A title that upscales pictures of different sizes in turn would have everything built anew for each of them.
         static uint32_t size[2] {}, moves = 0, calls = 0, wait = 0; if (size[0] != s->output[0] || size[1] != s->output[1]) { size[0] = s->output[0]; size[1] = s->output[1]; ++moves; }
         if (++calls >= 60) { if (moves > 8) { static bool told = false; if (!told) { told = true; LOG_WARN("the title upscales pictures of different sizes in turn; F5 stands aside while it does"); } wait = 120; } calls = moves = 0; }
@@ -156,7 +167,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
         if (!s->before || (kind == 2 && (s->before == 2 || !on))) { feature->Follow(params, *s); state.currentFeature = feature; state.nvngxExists = true; }
         { const auto entries = DlssNr::PostLutEntries(*cfg); g_lutWanted = std::ranges::any_of(entries, [](auto& e) { return !e.path.empty(); }); }
         static bool ranBefore = false; F5Probe::Next(*s);
-        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; F5Meter::Open(s->gpu, s->device, s->cmd); const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); F5Meter::Stamp(s->cmd, F5Meter::Resolved); const bool calm = F5Steady::Run(*s, changed ? Steadiness(*cfg) : 0.f, 1, DlssNr::SuperiorDetailRanVk()); const bool sharp = Sharpen(*s, feature), look = Effects(*s); F5Meter::Stamp(s->cmd, F5Meter::End); return sharp || look || changed || calm; }
+        if (s->before == 2) { ranBefore = false; ++F5Meter::finished; F5Meter::blind += !s->motionScale[0] && !s->motionScale[1]; F5Meter::Open(s->gpu, s->device, s->cmd); const int changed = DlssNr::EvaluateFinishedVk(s->cmd, params, s->instance, s->gpu, s->device, rr); F5Meter::Stamp(s->cmd, F5Meter::Resolved); const bool calm = F5Steady::Run(*s, changed ? Steadiness(*cfg) : 0.f, 1, DlssNr::SuperiorDetailRanVk(), DlssNr::CutRanVk()); const bool sharp = Sharpen(*s, feature), look = Effects(*s); F5Meter::Stamp(s->cmd, F5Meter::End); return sharp || look || changed || calm; }
         if (cfg->DlssNrEnabled.value_or_default() && cfg->DlssNrFinishedPicture.value_or_default()) return 0; // its turn is at the present
         if (s->before)
         {
@@ -168,7 +179,7 @@ extern "C" __attribute__((visibility("default"))) int pengvin_f5_upscale_v1(cons
         }
         const bool after = cfg->DlssNrEnabled.value_or_default() && !ranBefore; if (after) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_GENERAL, 0);
         if (after) F5Meter::Open(s->gpu, s->device, s->cmd);
-        DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, ranBefore); ranBefore = false; if (after) F5Meter::Stamp(s->cmd, F5Meter::Resolved); F5Steady::Run(*s, on ? Steadiness(*cfg) : 0.f, DlssNr::HostWhitePointVk(), DlssNr::SuperiorDetailRanVk()); Sharpen(*s, feature); Effects(*s); if (after) F5Meter::Stamp(s->cmd, F5Meter::End);
+        DlssNr::EvaluateAfterUpscaleVk(s->cmd, params, s->instance, s->gpu, s->device, rr, ranBefore); ranBefore = false; if (after) F5Meter::Stamp(s->cmd, F5Meter::Resolved); F5Steady::Run(*s, on ? Steadiness(*cfg) : 0.f, DlssNr::HostWhitePointVk(), DlssNr::SuperiorDetailRanVk(), DlssNr::CutRanVk()); Sharpen(*s, feature); Effects(*s); if (after) F5Meter::Stamp(s->cmd, F5Meter::End);
         if (after) F5Probe::Take(*s, s->colour, VK_IMAGE_LAYOUT_GENERAL, 1);
     }
     catch (const std::exception& e) { static bool said = false; if (!said) { said = true; LOG_ERROR("host upscaler: {}", e.what()); } }

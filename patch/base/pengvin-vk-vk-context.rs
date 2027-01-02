@@ -128,6 +128,7 @@ pub struct VkExtensions {
     pub shader_stencil_export: bool,
     pub compute_derivative_groups: [bool; 2],
     pub image_view_min_lod: bool,
+    pub image_atomic_int64: bool,
     /// Descriptors carry the card's own numbers of their image and sampler.
     pub image_numbers: bool,
     pub descriptor_heap: bool,
@@ -153,7 +154,8 @@ pub struct VkExtensions {
     pub dlss_needs: [(&'static str, bool); 5],
     pub dlss_matrix: bool,
     pub cooperative_matrix: bool,
-    pub cuda_kernel_launch: bool,
+    /// The card, where Apex NR can run its own kernels through `VK_NVX_binary_import`.
+    pub apex_kernels: Option<super::cuda::Architecture>,
     pub storage_8bit: bool,
     pub acceleration_structure: bool,
     pub ray_query: bool,
@@ -337,6 +339,10 @@ pub struct UmCaps {
     pub low_half_structures: bool,
     pub smem_shadow_bit: u64,
     pub shader_module: u32,
+    /// Its shader compiler has the mixed FMA of three f32 to a half.
+    pub cuts_to_half: bool,
+    /// It gives the compute programs we mark 256 registers.
+    pub large_registers: bool,
 }
 
 impl UmCaps {
@@ -350,6 +356,8 @@ impl UmCaps {
         low_half_structures: false,
         smem_shadow_bit: 0,
         shader_module: 0,
+        cuts_to_half: false,
+        large_registers: false,
     };
 
     pub fn read(answer: UnifiedMemoryFacts) -> Result<Self, VkError> {
@@ -373,6 +381,8 @@ impl UmCaps {
                 bvh64: f.bvh64 != 0,
                 low_half_structures: f.lowHalfStructures != 0,
                 smem_shadow_bit: f.smemShadowBit,
+                cuts_to_half: false,
+                large_registers: false,
                 shader_module: f.shaderModule,
             }),
         }
@@ -827,6 +837,13 @@ fn device_attempts(sr: Vec<&CStr>, fg: bool) -> Vec<DeviceAttempt<'_>> {
     attempts
 }
 
+/// Serializes Vulkan loader / ICD negotiation calls (`VulkanLibrary::load`, `vkCreateInstance`,
+/// `vkEnumerateInstanceExtensionProperties`) so `libvulkan.so.1` initialization does not race.
+pub(super) fn lock_loader() -> std::sync::MutexGuard<'static, ()> {
+    static VK_LOADER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    VK_LOADER_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl VkContext {
     pub fn retiler(&'static self) -> Result<&'static super::GpuRetiler, VkError> {
         self.retiler.get_or_try_init(|| super::GpuRetiler::new(self))
@@ -836,7 +853,7 @@ impl VkContext {
         GLOBAL.get_or_init(Self::create).as_ref().map_err(Clone::clone)
     }
 
-    pub(super) fn opened() -> Option<&'static VkContext> {
+    pub(crate) fn opened() -> Option<&'static VkContext> {
         GLOBAL.get()?.as_ref().ok()
     }
 
@@ -845,6 +862,7 @@ impl VkContext {
     }
 
     pub fn select() -> Result<Selection, VkError> {
+        let _loader = lock_loader();
         let lib = VulkanLibrary::load().map_err(VkError::Loader)?;
 
         let mut instance_api = VK_API_VERSION_1_3;
@@ -913,18 +931,27 @@ impl VkContext {
             apiVersion: requested_api,
         };
         let dlssg_layer = super::dlssg::instance_layer(&lib).map(CStr::as_ptr);
+        let xmx_layer = super::xmx::instance_layer(&lib).map(CStr::as_ptr);
+        let layers: Vec<_> = dlssg_layer.into_iter().chain(xmx_layer).collect();
         let mut inst_info = VkInstanceCreateInfo {
             sType: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
             pNext: std::ptr::null(),
             flags: 0,
             pApplicationInfo: &app_info,
-            enabledLayerCount: u32::from(dlssg_layer.is_some()),
-            ppEnabledLayerNames: dlssg_layer.as_ref().map_or(std::ptr::null(), |l| l as *const *const c_char),
+            enabledLayerCount: layers.len() as u32,
+            ppEnabledLayerNames: if layers.is_empty() { std::ptr::null() } else { layers.as_ptr() },
             enabledExtensionCount: enabled_inst_exts.len() as u32,
             ppEnabledExtensionNames: enabled_inst_exts.as_ptr(),
         };
         let mut instance: VkInstance = 0;
         let mut res = unsafe { create_instance(&inst_info, std::ptr::null(), &mut instance) };
+        super::xmx::instance_made(xmx_layer.is_some() && res == VK_SUCCESS);
+        if xmx_layer.is_some() && res != VK_SUCCESS {
+            tracing::warn!(res, "Retrying vkCreateInstance without the xess-xmx layer");
+            inst_info.enabledLayerCount = u32::from(dlssg_layer.is_some());
+            instance = 0;
+            res = unsafe { create_instance(&inst_info, std::ptr::null(), &mut instance) };
+        }
         if res != VK_SUCCESS && enabled_inst_exts.len() > base_instance_count {
             tracing::warn!(res, "Retrying vkCreateInstance without NGX");
             super::ngx::stop(super::ngx::Refused::device("Vulkan refused NVIDIA's extensions".into()));
@@ -942,6 +969,7 @@ impl VkContext {
             }
             inst_info.enabledLayerCount = 0;
             inst_info.ppEnabledLayerNames = std::ptr::null();
+            super::xmx::instance_made(false);
             instance = 0;
             res = unsafe { create_instance(&inst_info, std::ptr::null(), &mut instance) };
         }
@@ -1127,6 +1155,8 @@ impl VkContext {
             avail_dev_exts.contains_key("VK_EXT_map_memory_placed"));
         query!(q_min_lod, vk::PhysicalDeviceImageViewMinLodFeaturesEXT::default(),
             avail_dev_exts.contains_key("VK_EXT_image_view_min_lod"));
+        query!(q_image_atomics, VkExtensionFeatures::new(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT),
+            avail_dev_exts.contains_key("VK_EXT_shader_image_atomic_int64"));
         query!(q_align, VkExtensionFeatures::new(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_ALIGNMENT_CONTROL_FEATURES_MESA),
             avail_dev_exts.contains_key("VK_MESA_image_alignment_control"));
         query!(q_bary, vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR::default(),
@@ -1172,7 +1202,8 @@ impl VkContext {
             neural && super::dlssnr::needs_pipeline_binary() && avail_dev_exts.contains_key("VK_KHR_pipeline_binary"));
         // Enabling float8 for the presenter must not change the upscaler's network selection.
         let float8 = has_matrix && avail_dev_exts.contains_key("VK_EXT_shader_float8");
-        let fp8_exts = float8 && crate::upscaler::fp8_wanted();
+        // AMD's networks multiply other FP8 matrix sizes than NVK offers, so only Apex NR uses FP8 there.
+        let fp8_exts = float8 && !nvidia && crate::upscaler::fp8_wanted();
         let request_float8 = fp8_exts || (float8 && (neural || apex) && !rdna3);
         // RDNA 3 has no FP8: when RADV lists it, it is emulated.
         let fp8_emulated = fp8_exts && rdna3;
@@ -1191,18 +1222,7 @@ impl VkContext {
         query!(q_coop, vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default(), coop_ext);
         query!(q_float8, VkExtensionFeatures::new(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT),
             request_float8);
-        #[repr(C)]
-        struct VkPhysicalDeviceCudaKernelLaunchFeaturesNV {
-            s_type: VkStructureType,
-            p_next: *mut c_void,
-            cuda_kernel_launch_features: VkBool32,
-        }
-        let want_cuda = apex && nvidia && avail_dev_exts.contains_key("VK_NV_cuda_kernel_launch");
-        query!(q_cuda, VkPhysicalDeviceCudaKernelLaunchFeaturesNV {
-            s_type: 1_000_307_003,
-            p_next: std::ptr::null_mut(),
-            cuda_kernel_launch_features: 0,
-        }, want_cuda);
+        // Leave VK_NV_cuda_kernel_launch disabled so Apex NR uses its pure-Vulkan Tensor Core paths on NVIDIA.
         query!(q_as, vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default(), want_as);
         query!(q_rq, vk::PhysicalDeviceRayQueryFeaturesKHR::default(), want_rq);
         query!(q_pos_fetch, vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR::default(), want_pos_fetch);
@@ -1571,6 +1591,14 @@ impl VkContext {
             exts.image_view_min_lod = true;
             chain_en!(q_min_lod);
         }
+        if avail_dev_exts.contains_key("VK_EXT_shader_image_atomic_int64")
+            && q_image_atomics.enabled != 0 && en_features.shader_int64 != 0
+        {
+            enabled_dev_exts.push(c"VK_EXT_shader_image_atomic_int64".as_ptr());
+            exts.image_atomic_int64 = true;
+            q_image_atomics.second = VK_FALSE;
+            chain_en!(q_image_atomics);
+        }
         if super::heap::DESCRIPTOR_HEAP.on() {
             exts.descriptor_heap = heap_exts && driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY
                 && q_heap.enabled != 0 && q_bank.enabled != 0;
@@ -1665,17 +1693,19 @@ impl VkContext {
             exts.dlss_matrix = ((fp8_exts && !fp8_emulated) || dlss) && exts.dlss_needs.iter().all(|&(_, on)| on) && en_vk12.vulkan_memory_model != 0
                 && en_vk12.storage_buffer8_bit_access != 0 && (!fp8 || en_vk12.shader_int8 != 0);
         }
+        if apex && avail_dev_exts.contains_key("VK_NVX_binary_import") {
+            exts.apex_kernels = super::cuda::Architecture::of_nvk(&device_name).filter(|&card| super::dlssg::apex::cuda::runs_on(card));
+        }
+        if exts.apex_kernels.is_some() {
+            enabled_dev_exts.push(super::dlssg::apex::cuda::IMPORT.as_ptr());
+        }
+        pengvin_win32::vk_thunk::HIDES_FP8.store(nvidia, std::sync::atomic::Ordering::Relaxed);
         if have_float8 {
             enabled_dev_exts.push(c"VK_EXT_shader_float8".as_ptr());
             exts.fp8_cooperative_matrix = fp8 && !fp8_emulated;
             exts.fp8_emulated = fp8 && fp8_emulated;
             exts.apex_float8 = (fp8 || (apex && !rdna3)) && !fp8_emulated;
             chain_en!(q_float8);
-        }
-        if want_cuda && q_cuda.cuda_kernel_launch_features != 0 {
-            enabled_dev_exts.push(c"VK_NV_cuda_kernel_launch".as_ptr());
-            exts.cuda_kernel_launch = true;
-            chain_en!(q_cuda);
         }
         let neural_matrix = if rdna3 { matrix } else { have_float8 };
         if neural && neural::supported(neural_matrix, &en_features, &en_vk11, &en_vk12, &en_vk13, &q_workgroup) {
@@ -1912,7 +1942,9 @@ impl VkContext {
             let attempt = attempts.next().unwrap();
             enabled_dev_exts.truncate(base_device_count);
             enabled_dev_exts.extend(
-                attempt.names.iter().filter(|&&name| !exts.image_numbers || name != IMAGE_NUMBERS).map(|name| name.as_ptr()),
+                attempt.names.iter()
+                    .filter(|&&name| !exts.image_numbers || name != IMAGE_NUMBERS)
+                    .filter(|&&name| exts.apex_kernels.is_none() || name != super::dlssg::apex::cuda::IMPORT).map(|name| name.as_ptr()),
             );
             dev_info.enabledExtensionCount = enabled_dev_exts.len() as u32;
             dev_info.ppEnabledExtensionNames = enabled_dev_exts.as_ptr();
@@ -1954,6 +1986,13 @@ impl VkContext {
         }
         let pending_device = Pending(device, dev.destroy_device);
         let mut um_caps = UmCaps::read(unified_memory_facts(inst.get_device_proc_addr, device))?;
+        let arithmetic = if driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA {
+            shader_arithmetic(inst.get_device_proc_addr, device)
+        } else {
+            0
+        };
+        um_caps.cuts_to_half = arithmetic & VK_SHADER_ARITHMETIC_FMA_TO_HALF_BIT_PENGVIN != 0;
+        um_caps.large_registers = arithmetic & VK_SHADER_LARGE_REGISTER_FILE_BIT_PENGVIN != 0;
         exts.image_numbers &= um_caps.shader_module & 0xffff >= pengvin_shader_abi::NUMBERED_VERSION
             && dev.get_image_view_handle_nvx.is_some() && dev.get_descriptor_ext.is_some();
         crate::footprint::device_created(&inst, physical_device, &memory_properties, exts.memory_budget);
@@ -3567,6 +3606,7 @@ pub fn adapters() -> Vec<Adapter> {
 }
 
 fn system_adapters() -> Result<Vec<Adapter>, VkError> {
+    let _loader = lock_loader();
     let lib = VulkanLibrary::load().map_err(VkError::Loader)?;
     let create_instance: PFN_vkCreateInstance = unsafe { lib.load_instance_fn(0, c"vkCreateInstance") }
         .ok_or_else(|| VkError::Loader("missing vkCreateInstance".into()))?;

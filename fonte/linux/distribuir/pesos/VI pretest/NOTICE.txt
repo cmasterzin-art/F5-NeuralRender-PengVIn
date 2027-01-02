@@ -1,0 +1,15 @@
+VI pretest
+==========
+This is the weights set "RealPhoto-R7-EMA500" from Optional-Model-Weights.zip of OptiScaler-F5 v0.1.43, by janblade:
+https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.43
+Only the name was changed here. The file is the original, byte for byte
+(SHA-256 6b081069edf04a52729606061e316bc6281cf85db5e1c3d416c7618db59ffa09). It was not trained by this project.
+
+For non-commercial use only. It is not under this project's GPL-3.0 license.
+It was fine-tuned from NVIDIA's model, in part on photos from the Flickr-Faces-HQ (FFHQ) dataset by NVIDIA
+(CC BY-NC-SA 4.0, https://creativecommons.org/licenses/by-nc-sa/4.0/, https://github.com/NVlabs/ffhq-dataset), changed for
+training. The set contains no photos. NVIDIA did not make it and does not endorse it.
+
+The .diff holds only the set's changes and none of NVIDIA's weights. The installer adds them to the weights in your own
+nvngx_dlssnr.dll 310.9.16 and writes the .f5 file on your computer. That .f5 contains NVIDIA's weights: do not share it.
+The original text that came with the set is in Original-README.txt.

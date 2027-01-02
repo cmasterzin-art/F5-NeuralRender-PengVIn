@@ -9,9 +9,11 @@ use std::mem::offset_of;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use pengvin_gpu::external::dlss;
 use pengvin_game::resolution::{Fsr4Preset, Upscaler};
 use pengvin_probe::Mutex;
+use pengvin_win32::vk_thunk::DLL_MEMORY;
 
 use crate::{HleModule, hle_export};
 
@@ -45,6 +47,12 @@ const VK_BACKEND_SDK: u64 = 0x0100_0003;
 const AUTO_EXPOSURE: u32 = 1 << 5;
 const COMMON: u32 = 1 << 0;
 const UNORDERED_ACCESS: u32 = 1 << 1;
+
+fn render_pixel_motion(scale: [f32; 2], flags: u32) -> bool {
+    const DISPLAY_RESOLUTION_MOTION: u32 = 1 << 1;
+    const JITTERED_MOTION: u32 = 1 << 2;
+    scale == [1.0; 2] && flags & (DISPLAY_RESOLUTION_MOTION | JITTERED_MOTION) == 0
+}
 
 use pengvin_gpu::vk::framegen::Header;
 
@@ -174,7 +182,7 @@ pub fn enable_switching(
             pengvin_gpu::external::apex::request();
         }
     } else if upscaler == Upscaler::ApexNr {
-        return Err("Apex NR requires the ANR 0.2.0 SDK".into());
+        return Err("Apex NR requires the ANR 0.2.1 SDK".into());
     }
     SELECTION.set(Selection { requested: Mutex::new((upscaler, quality, (dlss.preset, dlss.reconstruction))), dlss })
         .map_err(|_selection| "Upscaler already configured".to_owned())
@@ -266,7 +274,7 @@ impl Drop for Amd {
     fn drop(&mut self) {
         if self.handle != 0 && let Some(host) = HOST.get() {
             let mut handle = self.handle as *mut c_void;
-            let code = unsafe { (host.destroy)(&mut handle, null()) };
+            let code = unsafe { (host.destroy)(&mut handle, (&raw const DLL_MEMORY).cast()) };
             if code != OK {
                 tracing::error!(code, "FidelityFX: could not retire the upscaler");
             }
@@ -281,7 +289,12 @@ struct Context {
 }
 
 struct Session {
-    amd: Amd,
+    /// None while another upscaler has run for [`OTHERS_FRAMES`]: its images take 160 MB of the card at 1440p.
+    amd: Option<Amd>,
+    /// Frames another upscaler has made since AMD's last one.
+    others: u32,
+    /// Why AMD's context could not be made again, the frames without it since, and when it was last tried.
+    refused: Option<(u32, u32, Instant)>,
     /// Replaced providers stay alive until every command buffer using them is done.
     retired: Vec<Retired>,
     /// The network choice the FSR 4 in use was last checked against.
@@ -294,6 +307,12 @@ struct Session {
     models: Models,
     fsr: pengvin_gpu::upscaler::Provider,
 }
+
+/// Two seconds or so: long enough that a look at the menu's other upscalers costs no new context each time.
+const OTHERS_FRAMES: u32 = 120;
+
+/// The longest pause between two tries to make AMD's context on a full card.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 fn upscale_model(version: &str, fp8: bool) -> &'static str {
     let lower = version.to_ascii_lowercase();
@@ -675,7 +694,7 @@ extern "win64" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header,
         description: title,
         quality,
         live: Mutex::new(Some(Session {
-            checked: base.generation, amd: base, retired: Vec::new(), dlss: None, apex: None, apex_rr: false, intel: None, last: None, models: Models::default(), fsr,
+            checked: base.generation, amd: Some(base), others: 0, refused: None, retired: Vec::new(), dlss: None, apex: None, apex_rr: false, intel: None, last: None, models: Models::default(), fsr,
         })),
     });
     // The opaque title handle must outlive any particular AMD provider. A DLL
@@ -737,7 +756,7 @@ fn make_amd_now(host: &Host, title: CreateUpscale, fsr3: bool, dropped: Vec<Stri
         ..title
     });
     // SAFETY: a chain of our own, alive until the context is destroyed.
-    let code = unsafe { (host.create)(context, &mut upscale.header, null()) };
+    let code = pengvin_win32::vk_thunk::undo_on_failure(|| unsafe { (host.create)(context, &mut upscale.header, (&raw const DLL_MEMORY).cast()) }, wmma::forget_shader);
     if code != OK {
         tracing::error!(code, render = ?title.max_render, output = ?title.max_output, flags = format_args!("{:#x}", upscale.flags),
             fp8 = device.fp8, "FidelityFX: AMD's upscaler DLL refused the title's upscaler");
@@ -803,13 +822,13 @@ extern "win64" fn ffxDestroyContext(context: *mut *mut c_void, _memory: *const c
     pengvin_gpu::external::finish_submitted();
     // Queue idle only covers submitted work. The active provider can be
     // destroyed synchronously only if no recorded list still holds it.
-    if Arc::strong_count(&session.amd.lifetime) == 1 {
-        let mut active = session.amd.handle as *mut c_void;
-        let code = unsafe { (host.destroy)(&mut active, null()) };
+    if let Some(amd) = &mut session.amd && Arc::strong_count(&amd.lifetime) == 1 {
+        let mut active = amd.handle as *mut c_void;
+        let code = unsafe { (host.destroy)(&mut active, (&raw const DLL_MEMORY).cast()) };
         if code != OK {
             return code;
         }
-        session.amd.handle = 0;
+        amd.handle = 0;
     }
     let session = live.take().unwrap();
     unsafe { context.write(null_mut()) };
@@ -837,7 +856,10 @@ unsafe fn provider_call(call: Call, context: *mut *mut c_void, desc: *mut Header
     let Some(ctx) = context_of(context) else { return PARAMETER };
     let live = ctx.live.lock().unwrap_or_else(|e| e.into_inner());
     let Some(session) = live.as_ref() else { return PARAMETER };
-    let mut active = session.amd.handle as *mut c_void;
+    let Some(amd) = &session.amd else {
+        return unsafe { call(null_mut(), desc) };
+    };
+    let mut active = amd.handle as *mut c_void;
     unsafe { call(&mut active, desc) }
 }
 
@@ -944,7 +966,42 @@ fn sharpened(word: u32) -> u32 {
 impl Session {
     fn replace_amd(&mut self, fresh: Amd) {
         self.checked = fresh.generation;
-        self.retired.push(Retired::Amd(std::mem::replace(&mut self.amd, fresh)));
+        self.retired.extend(self.amd.replace(fresh).map(Retired::Amd));
+    }
+
+    fn other_upscaled(&mut self) {
+        self.others = self.others.saturating_add(1);
+        if self.others >= OTHERS_FRAMES && let Some(amd) = self.amd.take() {
+            tracing::info!(version = amd.name, "FidelityFX: AMD's upscaler gives its card memory back while another one runs");
+            self.retired.push(Retired::Amd(amd));
+        }
+    }
+
+    /// Makes AMD's context again where [`Self::other_upscaled`] let it go, and tells whether it did. On a full card that can
+    /// fail until the other upscaler's memory is back: the picture is only stretched meanwhile, and the 10 ms tries get rarer.
+    fn wake_amd(&mut self, host: &Host, ctx: &Context, backend: Upscaler) -> Result<bool, u32> {
+        if self.amd.is_some() {
+            return Ok(false);
+        }
+        if let Some((code, frames, tried)) = &mut self.refused {
+            *frames += 1;
+            if !frames.is_power_of_two() && tried.elapsed() < RETRY_AFTER {
+                return Err(*code);
+            }
+        }
+        match make_amd(host, ctx.description, backend == Upscaler::Fsr3, Vec::new()) {
+            Ok(fresh) => {
+                self.refused = None;
+                self.fsr = pengvin_gpu::upscaler::fsr(&fresh.name, fresh.model, Some(ctx.quality.short_name()));
+                self.replace_amd(fresh);
+                Ok(true)
+            }
+            Err(code) => {
+                let frames = self.refused.map_or(0, |(_, frames, _)| frames);
+                self.refused = Some((code, frames, Instant::now()));
+                Err(code)
+            }
+        }
     }
 
     fn retire_intel(&mut self) {
@@ -955,9 +1012,7 @@ impl Session {
 
     fn detach(mut self) {
         self.retire_intel();
-        if self.amd.handle != 0 {
-            self.retired.push(Retired::Amd(self.amd));
-        }
+        self.retired.extend(self.amd.take().filter(|amd| amd.handle != 0).map(Retired::Amd));
         detach(self.retired);
     }
 
@@ -968,7 +1023,7 @@ impl Session {
     /// Recreate FSR 4 if the network changed while it was selected.
     fn remake(&mut self, host: &Host, ctx: &Context) -> bool {
         let current = models::generation();
-        if self.checked == current {
+        if self.checked == current || self.amd.is_none() {
             return false;
         }
         self.checked = current;
@@ -991,6 +1046,7 @@ impl Session {
 
     fn select(&mut self, host: &Host, ctx: &Context, backend: Upscaler, render: [u32; 2], models: Models) {
         self.retire_intel();
+        self.refused = None;
         self.last = Some(backend);
         let quality = ctx.quality;
         pengvin_gpu::hud::set_upscaler(quality.name());
@@ -1017,7 +1073,11 @@ impl Session {
                 Fsr4Preset::Performance | Fsr4Preset::Custom(50..) => pengvin_gpu::external::apex::Quality::Performance,
                 Fsr4Preset::UltraPerformance | Fsr4Preset::Custom(_) => pengvin_gpu::external::apex::Quality::UltraPerformance,
             };
-            match pengvin_gpu::external::apex::Upscaler::new(mode, description.flags, render, description.max_output, reconstruct) {
+            let max_render = [
+                ctx.description.max_render[0].max(render[0]).min(description.max_output[0]),
+                ctx.description.max_render[1].max(render[1]).min(description.max_output[1]),
+            ];
+            match pengvin_gpu::external::apex::Upscaler::new(mode, description.flags, max_render, description.max_output, reconstruct) {
                 Ok(engine) => self.apex = Some(engine),
                 Err(why) => {
                     tracing::error!(%why, "Apex NR SR unavailable, using FidelityFX");
@@ -1055,7 +1115,7 @@ impl Session {
             }
         }
         if matches!(backend, Upscaler::Fsr3 | Upscaler::Fsr4)
-            && self.amd.name.starts_with("3.") != (backend == Upscaler::Fsr3)
+            && self.amd.as_ref().is_some_and(|amd| amd.name.starts_with("3.") != (backend == Upscaler::Fsr3))
         {
             match make_amd(host, ctx.description, backend == Upscaler::Fsr3, Vec::new()) {
                 Ok(other) => self.replace_amd(other),
@@ -1106,7 +1166,10 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
     }
     if let Some(intel) = &mut session.intel {
         match intel.record(&title) {
-            Ok(()) => return OK,
+            Ok(()) => {
+                session.other_upscaled();
+                return OK;
+            }
             Err(why) => {
                 tracing::error!(%why, "XeSS dispatch failed, using FidelityFX");
                 session.retire_intel();
@@ -1118,12 +1181,18 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
     if remade {
         title.settings[4] |= 1;
     }
-    let amd = &session.amd;
-    if changed || remade || matches!(pengvin_gpu::upscaler::dispatch().provider(), pengvin_gpu::upscaler::Provider::Xess | pengvin_gpu::upscaler::Provider::ApexNr) {
+    let mut refused = None;
+    if session.dlss.is_none() && session.apex.is_none() {
+        match session.wake_amd(host, &ctx, backend) {
+            Ok(woken) => title.settings[4] |= u32::from(woken),
+            Err(code) => refused = Some(code),
+        }
+    }
+    if (changed || remade || matches!(pengvin_gpu::upscaler::dispatch().provider(), pengvin_gpu::upscaler::Provider::Xess | pengvin_gpu::upscaler::Provider::ApexNr))
+        && let Some(amd) = &session.amd
+    {
         session.fsr = pengvin_gpu::upscaler::fsr(&amd.name, amd.model, Some(ctx.quality.short_name()));
     }
-    let mut amd_handle = amd.handle as *mut c_void;
-    let amd_lifetime = Arc::clone(&amd.lifetime);
     let fsr = session.fsr;
     pengvin_gpu::d3d12x::discard_zero::upscaling(title.render_size, title.upscale_size);
     let r = |i: usize| title.resources[i].resource.cast_const();
@@ -1135,8 +1204,11 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
     let s = title.settings;
     let f = |i: usize| f32::from_bits(s[i]);
     let reset = s[4] & 0xff != 0;
-    let uses_title_exposure = amd.chain.0.flags & AUTO_EXPOSURE == 0 && !r(3).is_null();
-    let pre_exposure = effective_pre_exposure(f(3), uses_title_exposure);
+    let pre_exposure_for = |amd: Option<&Amd>| {
+        let flags = amd.map_or(ctx.description.flags, |amd| amd.chain.0.flags);
+        effective_pre_exposure(f(3), flags & AUTO_EXPOSURE == 0 && !r(3).is_null())
+    };
+    let pre_exposure = pre_exposure_for(session.amd.as_ref());
     let total_resets = if reset {
         RESET_UPSCALES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
     } else {
@@ -1160,8 +1232,6 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
             "FidelityFX: the title's first exposure image");
     }
     let mut code = PARAMETER;
-    let dlss = &mut session.dlss;
-    let apex = &mut session.apex;
     // PengVIn's images are in GENERAL: AMD's API takes a read state as a read-only layout, and COMMON is GENERAL.
     let read = COMMON;
     // The title passes exposure only without auto exposure, and the masks only when its own switch is on: FSR 4 sets both, else null.
@@ -1174,8 +1244,8 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
         reset,
         pre_exposure: f(3),
         frame_ms: f(2),
-        camera: (dlss.as_ref().is_some_and(|upscaler| upscaler.needs_camera())
-            || apex.as_ref().is_some_and(|upscaler| upscaler.needs_camera()))
+        camera: (session.dlss.as_ref().is_some_and(|upscaler| upscaler.needs_camera())
+            || session.apex.as_ref().is_some_and(|upscaler| upscaler.needs_camera()))
             .then(pengvin_runtime::script_hook::camera)
             .flatten(),
         near: f(5),
@@ -1183,10 +1253,12 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
         fov: f(7),
     };
     let generation_reset = std::cell::Cell::new(reset || changed);
-    let active_provider = if dlss.is_some() {
+    let active_provider = if session.dlss.is_some() {
         pengvin_gpu::upscaler::Provider::Dlss
-    } else if apex.is_some() {
+    } else if session.apex.is_some() {
         pengvin_gpu::upscaler::Provider::ApexNr
+    } else if refused.is_some() {
+        pengvin_gpu::upscaler::Provider::Unknown
     } else {
         fsr
     };
@@ -1195,8 +1267,13 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
         [r(0), r(1), r(2), r(6)],
         [r(3), r(4), r(5)],
         active_provider,
+        pengvin_gpu::external::camera::Projection {
+            render: frame.render, output: frame.output, jitter: frame.jitter, fov: frame.fov,
+            render_pixel_motion: render_pixel_motion(frame.motion_scale, frame.context_flags),
+            reset: reset || changed,
+        },
         |u| {
-            if let Some(upscaler) = apex.as_mut() {
+            if let Some(upscaler) = session.apex.as_mut() {
                 match upscaler.record(u, &frame) {
                     Ok((path, reconstructed)) => {
                         if reconstructed {
@@ -1205,20 +1282,20 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
                             pengvin_gpu::upscaler::apex_nr(&path, ctx.quality.short_name());
                         }
                         code = OK;
-                        return true;
+                        return Some(pengvin_gpu::upscaler::Provider::ApexNr);
                     }
                     Err(why) => {
                         tracing::error!(%why, n, "Apex NR SR: could not record an upscaling; AMD's upscaler runs this context from here on");
-                        *apex = None;
+                        session.apex = None;
                     }
                 }
             }
-            if let Some(upscaler) = dlss.as_mut() {
+            if let Some(upscaler) = session.dlss.as_mut() {
                 match upscaler.record(u, &frame) {
                     Ok(active) => {
                         pengvin_gpu::upscaler::dlss(active);
                         code = OK;
-                        return true;
+                        return Some(pengvin_gpu::upscaler::Provider::Dlss);
                     }
                     Err(why) => {
                         tracing::error!(why, n, "DLSS: could not record an upscaling; AMD's upscaler runs this context from here on");
@@ -1227,10 +1304,26 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
                         } else {
                             ["DLSS stopped. FSR is used now.", "Restart. If it happens again, reinstall DLSS."]
                         });
-                        *dlss = None;
+                        session.dlss = None;
                     }
                 }
             }
+            if let Some(refused) = refused.or_else(|| session.wake_amd(host, &ctx, backend).err()) {
+                if !pengvin_gpu::external::stretch(u, title.render_size, title.upscale_size) {
+                    code = refused;
+                    return None;
+                }
+                if pengvin_gpu::upscaler::dispatch().provider() != pengvin_gpu::upscaler::Provider::Unknown {
+                    generation_reset.set(true);
+                }
+                once!(info, "FidelityFX: AMD's upscaler can't start yet, so the picture is only stretched until it does");
+                pengvin_gpu::upscaler::destroyed();
+                code = OK;
+                return Some(pengvin_gpu::upscaler::Provider::Unknown);
+            }
+            let Some(amd) = &session.amd else { return None };
+            let fsr = session.fsr;
+            session.others = 0;
             let input = |i: &pengvin_gpu::external::Image| Resource {
                 resource: i.image as usize as *mut c_void,
                 description: i.description,
@@ -1256,20 +1349,21 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
                 dispatch.settings[4] |= 1;
                 generation_reset.set(true);
             }
-            dispatch.settings[3] = pre_exposure.to_bits();
+            dispatch.settings[3] = pre_exposure_for(Some(amd)).to_bits();
             let strength = sharpness().get();
             if strength > 0.0 && matches!(fsr, pengvin_gpu::upscaler::Provider::Fsr3 | pengvin_gpu::upscaler::Provider::Fsr4) {
                 dispatch.settings[0] = sharpened(dispatch.settings[0]);
                 dispatch.settings[1] = strength.to_bits();
             }
             dispatch.header.next = null_mut();
-            pengvin_gpu::external::hold_upscaler(u.cmd, &amd_lifetime);
+            pengvin_gpu::external::hold_upscaler(u.cmd, &amd.lifetime);
+            let mut amd_handle = amd.handle as *mut c_void;
             // SAFETY: the library's dispatch on PengVIn's images and command buffer; the context is live and held.
             code = unsafe { (host.dispatch)(&mut amd_handle, &raw mut dispatch.header) };
             once!(info, code, images = ?dispatch.resources.iter().map(|r| (r.resource, r.description)).collect::<Vec<_>>(),
                 "FidelityFX: the first upscaling on AMD's upscaler DLL");
             pengvin_gpu::upscaler::dispatched(if code == OK { fsr } else { pengvin_gpu::upscaler::Provider::Unknown });
-            code == OK
+            (code == OK).then_some(fsr)
         },
         |u| {
             let f = |i: usize| f32::from_bits(title.settings[i]);
@@ -1298,6 +1392,9 @@ extern "win64" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u
     );
     match done {
         Ok(recorded) => {
+            if recorded && (session.dlss.is_some() || session.apex.is_some()) {
+                session.other_upscaled();
+            }
             pengvin_gpu::external::upscaler_dispatched(recorded);
             if recorded { OK } else { code }
         }
@@ -1382,7 +1479,7 @@ mod tests {
 
     fn session() -> Session {
         Session {
-            amd: provider(0), retired: Vec::new(), checked: 0, dlss: None, apex: None,
+            amd: Some(provider(0)), others: 0, refused: None, retired: Vec::new(), checked: 0, dlss: None, apex: None,
             apex_rr: false, intel: None, last: None, models: Models::default(),
             fsr: pengvin_gpu::upscaler::Provider::Fsr4,
         }
@@ -1391,7 +1488,7 @@ mod tests {
     #[test]
     fn old_providers_are_collected_as_their_command_buffers_complete() {
         let mut s = session();
-        let in_flight = Arc::clone(&s.amd.lifetime);
+        let in_flight = Arc::clone(&s.amd.as_ref().unwrap().lifetime);
         let kept = Arc::downgrade(&in_flight);
         let idle = provider(1);
         let gone = Arc::downgrade(&idle.lifetime);

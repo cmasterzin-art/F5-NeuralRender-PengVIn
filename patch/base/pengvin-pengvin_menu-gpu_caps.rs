@@ -135,7 +135,7 @@ fn probe() -> GpuCaps {
     };
 
     let apex_installed = if fidelityfx::switching() {
-        pengvin_gpu::vk::dlssg::apex::sr_available()
+        pengvin_gpu::vk::dlssg::apex::installed()
     } else {
         settings.verified_apex_nr()
     };
@@ -144,7 +144,9 @@ fn probe() -> GpuCaps {
     let apex_nr_verdict = if !apex_installed {
         Verdict::no("Install Apex NR in Graphics Components.")
     } else if !apex_hw {
-        Verdict::no("Apex NR upscaling requires cooperative matrix support.")
+        Verdict::no("Apex NR upscaling is not supported by this GPU or driver.")
+    } else if fidelityfx::switching() && !pengvin_gpu::vk::dlssg::apex::sr_available() {
+        Verdict::no("Apex NR upscaling is unavailable on this GPU.")
     } else {
         Verdict::ok()
     };

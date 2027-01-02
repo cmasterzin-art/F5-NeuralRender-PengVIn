@@ -14,6 +14,7 @@
 #include <menu/menu_common.h>
 #include <array>
 #include <fstream>
+#include "f5_chord.h"
 #include "f5_host.h"
 #define PENGVIN_NO_STATIC_ASSERT
 #include "pengvin_mod.h"
@@ -24,6 +25,7 @@ const pengvin_host_api_t* gHost = nullptr;
 std::mutex gInputLock;
 struct Key { bool down = false, pressed = false, released = false; };
 struct Input { std::array<Key, 256> keys; std::array<Key, 5> buttons; float wheel = 0, x = -FLT_MAX, y = -FLT_MAX; std::string text; int lastPressed = 0; bool focused = true; uint32_t pad = 0, padTaps = 0; float stickX = 0, stickY = 0; bool hasPad = false; } gIn, gFrame;
+F5Chord gChord; static_assert(F5Chord::View == PENGVIN_PAD_VIEW && F5Chord::R3 == PENGVIN_PAD_RIGHT_THUMB);
 std::array<pengvin_pad_t, 8> gPads {}; uint32_t gPadsOn = 0;
 float gWidth = 0, gHeight = 0; bool gFailed = false;
 
@@ -161,7 +163,10 @@ uint32_t OnPad(uintptr_t, uint32_t slot, bool connected, pengvin_pad_t* pad)
     gPads[slot] = connected && pad ? *pad : pengvin_pad_t {}; gPadsOn = connected ? gPadsOn | 1u << slot : gPadsOn & ~(1u << slot);
     gIn.padTaps |= gPads[slot].buttons & ~before; gIn.hasPad = gPadsOn != 0; gIn.pad = 0; gIn.stickX = gIn.stickY = 0;
     for (const auto& p : gPads) { gIn.pad |= p.buttons; if (std::fabs(p.left_x) > std::fabs(gIn.stickX)) gIn.stickX = p.left_x; if (std::fabs(p.left_y) > std::fabs(gIn.stickY)) gIn.stickY = p.left_y; }
-    return Visible() ? PENGVIN_PAD_ALL_BUTTONS : 0;
+    // The menu takes its key at a press and lets it go at a release, both of which may come in one frame
+    auto& c = *Config::Instance(); const int key = c.ShortcutKey.value_or_default(); // without one the chord has nothing to press, and the game keeps its buttons
+    if (gChord.Feed(slot, c.MenuPadChord.value_or_default() && key > 0 && key < 256 ? gPads[slot].buttons : 0)) { Press(key, true, false); Press(key, false, false); }
+    return Visible() ? PENGVIN_PAD_ALL_BUTTONS : gChord.Hidden(slot);
 }
 void Shutdown(uintptr_t) { gFailed = true; if (MenuCommon::IsInited()) { State::Instance().isShuttingDown = true; MenuCommon::Shutdown(); } CloseLogger(); }
 }

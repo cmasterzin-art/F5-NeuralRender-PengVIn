@@ -16,6 +16,7 @@ mod new_year;
 mod notices;
 mod optimizer;
 mod photos;
+mod power;
 mod preview;
 mod privacy;
 mod research;
@@ -135,6 +136,10 @@ struct State {
     card_hidden: Option<String>,
     /// The player asked for the NVIDIA preview, and what it needs is being built.
     previewing: bool,
+    /// The player picked another Vulkan driver, which may need another kernel driver.
+    driver_picked: bool,
+    /// The config was searched for NVIDIA's own Vulkan driver, which is no longer a choice.
+    host_driver_searched: bool,
     /// The config file the window reads and writes; None is the usual one.
     config: Option<PathBuf>,
     profile: Option<String>,
@@ -177,8 +182,6 @@ struct State {
     diagnostics: bool,
     /// The Settings search; while it holds a word, Settings lists the matching rows of every group.
     query: String,
-    /// Settings whose rows set in under them are shown.
-    unfolded: std::collections::HashSet<String>,
     /// The layer (the file or a profile) whose rows the Settings model holds.
     listed: Option<Source>,
     /// Incremented on write error so SettingRow clears its flipped/pick state.
@@ -304,13 +307,13 @@ fn in_short(item: &SettingItem) -> String {
 /// What a search finds the launcher's own look and language by.
 const APPEARANCE: &str = "appearance language theme original light dark christmas new year falling snow moving fireworks splash screen while playing stay open hide quit application menu shortcut midnight show sound music";
 
-/// Puts each section that starts closed under a row of its own.
+/// Puts each section that opens and closes under a row of its own.
 fn close_sections(items: &mut Vec<SettingItem>) {
     let mut at = 0;
     while at < items.len() {
         let section = items[at].section.clone();
         let mut end = at + items[at..].iter().take_while(|item| item.section == section).count();
-        if end - at > 1 && crate::settings::layout::starts_closed(&items[at].key) {
+        if end - at > 1 && crate::settings::layout::closes(&items[at].key) {
             for item in &mut items[at..end] {
                 item.depth += 1;
             }
@@ -331,8 +334,9 @@ fn close_sections(items: &mut Vec<SettingItem>) {
     }
 }
 
-/// Leaves out the rows set in under a setting and says on it what they hold, unless they were asked for.
-fn fold(items: &mut Vec<SettingItem>, unfolded: &mut std::collections::HashSet<String>, focus: &str) {
+/// Leaves out the rows set in under a setting in `closed` and says on it what they hold. Returns those of `closed` that
+/// had to open to show `focus`.
+fn fold(items: &mut Vec<SettingItem>, closed: &std::collections::BTreeSet<String>, focus: &str) -> Vec<String> {
     close_sections(items);
     let mut above: Vec<usize> = Vec::new();
     let mut parents = Vec::with_capacity(items.len());
@@ -346,10 +350,14 @@ fn fold(items: &mut Vec<SettingItem>, unfolded: &mut std::collections::HashSet<S
         above.push(at);
     }
     let mut asked = items.iter().position(|item| item.key == focus).and_then(|at| parents[at]);
+    let mut opened = Vec::new();
     while let Some(at) = asked {
-        unfolded.insert(items[at].key.to_string());
+        if closed.contains(items[at].key.as_str()) {
+            opened.push(items[at].key.to_string());
+        }
         asked = parents[at];
     }
+    let open = |key: &str| !closed.contains(key) || opened.iter().any(|opened| opened == key);
     let mut names = vec![Vec::new(); items.len()];
     let mut shown = vec![true; items.len()];
     for at in 0..items.len() {
@@ -359,7 +367,7 @@ fn fold(items: &mut Vec<SettingItem>, unfolded: &mut std::collections::HashSet<S
             // A list of many says what is in it, a setting how those under it are set.
             names[top].push(if items[top].kind == pengvin_gui::SettingKind::Group { said(&items[at].title, &[]) } else { in_short(&items[at]) });
         }
-        shown[at] = shown[top] && unfolded.contains(items[top].key.as_str());
+        shown[at] = shown[top] && open(&items[top].key);
     }
     for (item, mut names) in items.iter_mut().zip(names) {
         let more = (item.folds as usize).saturating_sub(NAMED_ROWS);
@@ -367,10 +375,11 @@ fn fold(items: &mut Vec<SettingItem>, unfolded: &mut std::collections::HashSet<S
             names.push(said(en("{count} more"), &[("count", &more.to_string())]).replace(' ', "\u{a0}"));
         }
         item.holds = s(names.join(", "));
-        item.unfolded = unfolded.contains(item.key.as_str());
+        item.unfolded = open(&item.key);
     }
     let mut shown = shown.into_iter();
     items.retain(|_| shown.next().unwrap_or(true));
+    opened
 }
 
 /// Updates the rows in place: a row whose key stays keeps its element, others are dropped or inserted where they
@@ -764,12 +773,39 @@ impl App {
             }
             state.snapshot = Some(snapshot);
         }
+        self.app().set_led_at(-1);
         self.fill();
         self.fill_mods(None);
         self.fill_photos(false);
         self.show_draft();
         self.welcome_if_new();
         self.go_on_with_preview();
+        self.go_on_with_driver();
+        self.replace_host_driver();
+    }
+
+    /// Writes the driver that takes the place of NVIDIA's own into the config, so the player is told only once.
+    fn replace_host_driver(&self) {
+        let found = {
+            let mut state = self.state.borrow_mut();
+            if state.host_driver_searched {
+                return;
+            }
+            let Some(snapshot) = state.editable() else { return };
+            let found = snapshot.automatic_driver().map(|driver| (snapshot.file(), driver.to_owned()));
+            state.host_driver_searched = true;
+            found
+        };
+        let Some((file, driver)) = found else { return };
+        if !std::fs::read_to_string(&file).is_ok_and(|text| settings::retired::picks_host_driver(&text)) {
+            return;
+        }
+        if let Err(failure) = self.save(&file, &[]) {
+            tracing::warn!("driver.vulkan stays \"host\" in the config: {}", failure.message());
+        }
+        let driver = worded(&self.ui, &driver, &[]);
+        let text = en("{driver} takes the place of NVIDIA’s own Vulkan driver, which is no longer offered.");
+        self.app().set_message(s(worded(&self.ui, text, &[("driver", &driver)])));
     }
 
     fn fill(&self) {
@@ -1077,7 +1113,7 @@ impl App {
                 item.unavailable = match entry.key.as_str() {
                     "input.trigger_strength" | "input.throttle_notch" => !loaded.resolved.settings.input.adaptive_triggers,
                     shared::HAPTICS_STRENGTH => !loaded.resolved.settings.audio.controller_haptics,
-                    shared::MIX_RUMBLE | shared::HAPTICS_GAIN_DB => {
+                    shared::QUIET_HAPTICS | shared::MIX_RUMBLE | shared::HAPTICS_GAIN_DB => {
                         !loaded.resolved.settings.audio.controller_haptics || loaded.resolved.settings.input.haptics_strength.get() == 0.0
                     }
                     shared::SPEAKER_GAIN_DB | shared::POLICE_RADIO | shared::POLICE_SCANNER => !loaded.resolved.settings.audio.controller_speaker,
@@ -1204,7 +1240,10 @@ impl App {
         let mut items = items;
         if !view::searching(&state.query) {
             let focus = app.get_focus_key();
-            fold(&mut items, &mut state.unfolded, &focus);
+            let opened = fold(&mut items, state.preferences.closed(), &focus);
+            if let Err(failure) = state.preferences.set_open(&opened, true) {
+                app.set_message(s(failure.message()));
+            }
         }
         // A row set in under one that waits for the same change leaves it to that one to say so.
         let mut above: Vec<(i32, slint::SharedString)> = Vec::new();
@@ -1478,7 +1517,7 @@ impl App {
         let picked = self.picked_benchmark();
         std::thread::spawn(move || {
             let rows = match picked {
-                Some((id, data)) => benchmark::mod_history(&id, &data),
+                Some((pick, data)) => benchmark::mod_history(&pick.id, &data),
                 None => benchmark::history(&benchmark::folder()),
             };
             post(move |app| {
@@ -2001,7 +2040,7 @@ impl App {
         restore: Option<String>,
         flags: Vec<settings::Flag>,
         model: Option<PathBuf>,
-        benchmark_mod: Option<String>,
+        benchmark_mod: Option<run::benchmark_mod::Pick>,
     ) {
         if !self.flush_quick(false) { return; }
         let (profile, gpu, config, offered) = {
@@ -2085,7 +2124,7 @@ impl App {
                 app.set_page(Page::Benchmark);
                 work(move || {
                     if let Some(session) = &experiments { session.stop_for_play(); }
-                    let _ = run::play(Asked { file: config, profile, flags }, gpu, benchmark_mod.as_deref(), &reporter);
+                    let _ = run::play(Asked { file: config, profile, flags }, gpu, benchmark_mod.as_ref(), &reporter);
                     if let Some(session) = &experiments { session.resume(); }
                     Done::ModBenchmarked
                 });
@@ -2634,7 +2673,11 @@ impl App {
             self.bump_settings_reset();
             return;
         };
-        self.wrote(self.save(&file, &[(key, value)]));
+        let saved = self.save(&file, &[(key, value)]);
+        if key == "driver.vulkan" {
+            self.state.borrow_mut().driver_picked = saved.is_ok();
+        }
+        self.wrote(saved);
     }
 
     /// Whether `key` is the only ray-traced part still on.
@@ -2789,7 +2832,9 @@ impl App {
         let auto = toml::Value::String("auto".to_owned());
         let changes: Vec<(&str, Option<&toml::Value>)> =
             keys.iter().map(|key| (key.as_str(), (key == "driver.vulkan").then_some(&auto))).collect();
-        self.wrote(self.save(&file, &changes));
+        let saved = self.save(&file, &changes);
+        self.state.borrow_mut().driver_picked = saved.is_ok();
+        self.wrote(saved);
     }
 
     fn wrote(&self, result: Result<(), Failure>) {
@@ -2947,9 +2992,13 @@ impl App {
             })
         };
         if let Some(value) = value {
+            if key == settings::POWER_MODE && value.as_str() == Some("aggressive") {
+                self.ask_power(true);
+                return;
+            }
             // Custom is the settings under it: they open with it.
             if value.as_str() == Some("custom") && !crate::settings::layout::nested(key).is_empty() {
-                self.state.borrow_mut().unfolded.insert(key.to_owned());
+                self.set_open(key, true);
             }
             self.write(key, Some(&value));
         }
@@ -3267,9 +3316,14 @@ impl App {
     fn drawn_by_processor(&self) {
         self.ui.global::<Ink>().set_by_processor(true);
         std::thread::spawn(|| {
-            if let Some((text, name)) = nouveau::drawn_by_processor() {
-                post(move |app| app.app().set_message(s(said(text, &[("name", &name)]))));
-            }
+            let Some(advice) = nouveau::drawn_by_processor() else { return };
+            post(move |app| match advice {
+                nouveau::Advice::Text(text, name) => app.app().set_message(s(said(text, &[("name", &name)]))),
+                nouveau::Advice::Install(command) => app.offer_install(
+                    en("Your desktop can’t use your graphics card: install this in a terminal, then log in again."),
+                    command,
+                ),
+            });
         });
     }
 
@@ -3310,6 +3364,14 @@ impl App {
     fn set_theme(&self, theme: Theme) {
         let saved = self.state.borrow_mut().preferences.set_theme(theme);
         self.preference_saved(saved);
+    }
+
+    /// Opens or closes a section and remembers it.
+    fn set_open(&self, key: &str, open: bool) {
+        let saved = self.state.borrow_mut().preferences.set_open(&[key.to_owned()], open);
+        if let Err(failure) = saved {
+            self.app().set_message(s(failure.message()));
+        }
     }
 
     fn preference_saved(&self, saved: Result<(), Failure>) {
@@ -3476,6 +3538,7 @@ impl App {
         let me = self.clone();
         app.on_delete_profile(move |name| me.delete_profile(&name));
         self.wire_preview();
+        self.wire_power();
         let me = self.clone();
         app.on_select_gpu(move |index| {
             let mut state = me.state.borrow_mut();
@@ -3768,6 +3831,11 @@ impl App {
                 me.bump_settings_reset();
                 return;
             }
+            // It only turns on once its question is answered.
+            if on && key == settings::RAISED_POWER {
+                me.ask_power(false);
+                return;
+            }
             me.write(&key.to_string(), Some(&toml::Value::Boolean(on)));
         });
         let me = self.clone();
@@ -3796,12 +3864,8 @@ impl App {
         app.on_fix_setting(move |key| me.fix_setting(&key));
         let me = self.clone();
         app.on_unfold_setting(move |key| {
-            {
-                let unfolded = &mut me.state.borrow_mut().unfolded;
-                if !unfolded.remove(key.as_str()) {
-                    unfolded.insert(key.to_string());
-                }
-            }
+            let closed = me.state.borrow().preferences.closed().contains(key.as_str());
+            me.set_open(&key, closed);
             me.app().set_focus_key(s(""));
             me.fill_settings();
         });
@@ -3825,7 +3889,14 @@ impl App {
         });
         let me = self.clone();
         app.on_toggle_diagnostics(move |on| {
-            me.state.borrow_mut().diagnostics = on;
+            let saved = {
+                let mut state = me.state.borrow_mut();
+                state.diagnostics = on;
+                state.preferences.set_dev_options(on)
+            };
+            if let Err(failure) = saved {
+                me.app().set_message(s(failure.message()));
+            }
             me.fill_settings();
         });
         let me = self.clone();
@@ -4098,16 +4169,20 @@ fn screenshots(app: &App, surface: &pengvin_gui::Offscreen, folder: &Path) -> st
         }
         capture(name)?;
     }
-    // A mod's benchmark picked, when a mod that is on has one.
+    // A mod's benchmark picked, when a mod that is on has one, and its first preset.
     let mods = app.ui.global::<pengvin_gui::Mods>();
-    if mods.get_benchmarks().row_count() > 0 {
+    for (pick, name) in [(1, "benchmark-mod"), (2, "benchmark-preset")] {
+        mods.set_benchmark_pick(pick);
+        let Some((picked, data)) = app.picked_benchmark() else { break };
         app.app().set_page(Page::Benchmark);
-        mods.set_benchmark_pick(1);
-        if let Some((id, data)) = app.picked_benchmark() {
-            app.show_history(benchmark::mod_history(&id, &data));
-        }
-        capture("benchmark-mod")?;
-        mods.set_benchmark_pick(0);
+        app.show_history(benchmark::mod_history(&picked.id, &data));
+        capture(name)?;
+    }
+    mods.set_benchmark_pick(0);
+    if mods.get_benchmark_presets() {
+        surface.resize(1100, 700);
+        capture("benchmark-small")?;
+        surface.resize(1280, 800);
     }
     if app.app().get_group() == settings::layout::GRAPHICS {
         app.app().set_page(Page::Settings);
@@ -4301,8 +4376,8 @@ fn screenshots(app: &App, surface: &pengvin_gui::Offscreen, folder: &Path) -> st
     // Home and the notices on an NVIDIA card.
     let ready = app.app().get_ready();
     app.app().set_ready(true);
+    app.app().set_way_back(false);
     for (name, stage) in [
-        ("stable", PreviewStage::Nightly),
         ("card", PreviewStage::Card),
         ("setup", PreviewStage::Setup),
         ("update", PreviewStage::Update),
@@ -4314,12 +4389,22 @@ fn screenshots(app: &App, surface: &pengvin_gui::Offscreen, folder: &Path) -> st
         surface.save(&path)?;
         println!("{}", path.display());
     }
+    app.app().set_way_back(true);
+    let path = folder.join("nvidia-home-back.png");
+    surface.save(&path)?;
+    println!("{}", path.display());
+    app.app().set_way_back(false);
     app.app().set_preview(PreviewStage::Driver);
     app.app().set_preview_undone(s(en("The switch failed, so NVIDIA’s driver came back.")));
     let path = folder.join("nvidia-home-undone.png");
     surface.save(&path)?;
     println!("{}", path.display());
     app.app().set_preview_undone(s(""));
+    app.offer_install(en("The switch needs a driver for your desktop: install this in a terminal, then switch again."), "sudo pacman -Syu vulkan-nouveau");
+    let path = folder.join("nvidia-install.png");
+    surface.save(&path)?;
+    println!("{}", path.display());
+    app.app().set_install_command(s(""));
     app.app().set_preview(PreviewStage::Ready);
     for (name, trouble) in [("notice", ""), ("notice-after-crash", en("Your PC stopped during your last session."))] {
         app.app().set_preview_trouble(s(trouble));
@@ -4620,6 +4705,8 @@ const HOLIDAY_FADE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The launcher's state around its window, wired to it and with the parts that never change filled in.
 fn assemble(ui: AppWindow, preferences: Preferences, config: Option<PathBuf>, profile: Option<String>, group: Option<String>) -> Rc<App> {
+    let dev_options = preferences.dev_options();
+    ui.global::<pengvin_gui::App>().set_show_diagnostics(dev_options);
     show_language(&ui, preferences.language());
     ui.global::<Ink>().set_theme(preferences.theme());
     ui.global::<Ink>().set_snow(preferences.snow());
@@ -4652,6 +4739,8 @@ fn assemble(ui: AppWindow, preferences: Preferences, config: Option<PathBuf>, pr
         state: RefCell::new(State {
             card_hidden: None,
             previewing: false,
+            driver_picked: false,
+            host_driver_searched: false,
             monitor_sizes: Vec::new(),
             welcome: None,
             config,
@@ -4678,9 +4767,8 @@ fn assemble(ui: AppWindow, preferences: Preferences, config: Option<PathBuf>, pr
             working: None,
             failed: None,
             group: group.unwrap_or_default(),
-            diagnostics: false,
+            diagnostics: dev_options,
             query: String::new(),
-            unfolded: std::collections::HashSet::new(),
             listed: None,
             files: Vec::new(),
             opened: Opened::None,

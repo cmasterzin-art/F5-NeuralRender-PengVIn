@@ -12,6 +12,11 @@ int dlssnr_vk_evaluate_v2(void* cmd, void* feature, void* params, void* colour, 
 void dlssnr_vk_release(void* feature);
 int dlssnr_vk_shutdown(void* device);
 void dlssnr_vk_forget();
+// Model weights sets, as the forwarder's: the folder of Preset A's and Preset B's set for the next create (empty: the stock weights), what became of it
+// (DlssNr::WeightsOutcome::Kind) and the lines for the log. A set's file here is WEIGHTS_CC_SMALL_FP8.B363EDC9.f5, made by rede/pesos.sh from its .diff.
+void dlssnr_weights_select2(const wchar_t* a, const wchar_t* b);
+int dlssnr_weights_outcome(int modelB);
+int dlssnr_weights_take_log(char* to, int size);
 }
 namespace F5Host
 {
@@ -25,5 +30,9 @@ ModelCounters Counters();
 std::string NetworkParts(); // on AMD: where a run's time went since the last call, step by step; or nothing
 struct Ground { void* memory = nullptr; uint32_t type = 0; uint64_t from = 0, near = 0, end = 0; }; // the part of the network's working memory that holds nothing between two runs; the picture its answer goes to ends before `near`
 Ground GroundOf(void* feature); // none on AMD, whose network is built beside the frames
+// Networks let go of while the target FPS runs stay whole, so that the way back to a size is no new build. All of them have been idle since.
+void KeepNetworks(unsigned most); // how many, every pass its own; 0, the default: none, as without it. F5_KEEP=<n> in its place (test only)
+void DropKept();                  // what was kept is of no more use: another size, Preset or place
+bool TookKept();                  // the last one asked for was such a one, and can run at once
 void RestMemory(void* device, bool now); // once a call: what nothing has used for a while goes back to the driver; `now`: the device is about to go
 }

@@ -5,6 +5,7 @@
 /f5/neural/plan
 /f5/neural/plan-a
 *.bin
+*.f5
 ptxas
 /build/
 /porte/

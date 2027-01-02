@@ -94,6 +94,7 @@ fn probe_wayland_mailbox_uncached() -> bool {
     let Ok(display) = pengvin_win32::wayland::Display::open() else {
         return false;
     };
+    let _loader = super::context::lock_loader();
     let Ok(lib) = VulkanLibrary::load() else {
         return false;
     };
@@ -1012,6 +1013,9 @@ impl SwapchainPresenter {
             None => (None, next_composer.expect("first swapchain")),
         };
         let chain = Chain::replace(self.ctx, &self.surface, old, ci, timing_surface.is_ok(), stands.then_some(pace_amd), format_changed)?;
+        if self.dlssg.is_none() {
+            composer.release_generated_layers();
+        }
         if latency.is_some() {
             super::reflex::swapchain(chain.raw);
         }
@@ -1061,7 +1065,14 @@ impl SwapchainPresenter {
         // Start each swapchain with the active mode where DRM can identify it. Presentation
         // feedback supersedes it with the exact period, but some presenters never report one.
         let monitor = pengvin_win32::settings::settings().monitor.as_ref().map(|m| m.as_str());
-        let refresh = menu_refresh_ns(&pengvin_linux::drm::connected_connectors(), monitor);
+        let screens = pengvin_linux::drm::connected_connectors();
+        let refresh = menu_refresh_ns(&screens, monitor);
+        if let Some(generator) = &self.dlssg
+            && self.surface.wayland && self.ctx.driver_id == VK_DRIVER_ID_MESA_NVK
+            && std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_none()
+        {
+            generator.set_fixed_period(fixed_period(&screens));
+        }
         crate::pacing::policy().set_menu_refresh(refresh);
         if let Err(why) = self.present_timing {
             static TOLD: pengvin_probe::Mutex<Vec<&'static str>> = pengvin_probe::Mutex::new(Vec::new());
@@ -1085,6 +1096,9 @@ impl SwapchainPresenter {
         } else {
             None
         };
+        if warp.is_none() {
+            super::dlssg::release_warp();
+        }
         let refresh = warp.as_ref().filter(|_| acquirable > 0)
             .and_then(|_| warp::Refresh::new(self.ctx, &chain, present_mode, self.present_timing.is_ok()));
         self.active = Some(Active {
@@ -2102,6 +2116,14 @@ impl SwapchainPresenter {
         self.frame_index = (self.frame_index + 1) % FRAMES_IN_FLIGHT;
         Ok(present_accepted(pres_res))
     }
+}
+
+// A window can move or straddle outputs. The requested monitor alone cannot identify its clock.
+fn fixed_period(screens: &[pengvin_linux::drm::ConnectorInfo]) -> Option<std::time::Duration> {
+    let period = screens.first()?.mode?.nouveau_period?;
+    screens.iter()
+        .all(|s| s.vrr_capable == Some(false) && s.mode.and_then(|m| m.nouveau_period) == Some(period))
+        .then_some(period)
 }
 
 fn menu_refresh_ns(screens: &[pengvin_linux::drm::ConnectorInfo], monitor: Option<&str>) -> u64 {

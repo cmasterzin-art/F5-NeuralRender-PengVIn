@@ -8,7 +8,7 @@ A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR
 
 - **A GeForce RTX 40 or RTX 50 card.** It is developed on an RTX 5070, and a tester has run it on an RTX 5070 Ti. The others are experimental: before installing, the installer runs the network on your GPU and only continues if the result matches the 5070's. RTX 20 and RTX 30 are not supported.
 - **Or a Radeon RX 7000 or RX 9000 card, still experimental.** See [AMD](#amd-experimental) below: the steps are different.
-- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version was built and tested on PengVIn `1188c08f`, the Dec 31 nightly (it also carries a patch for `d0ee89f1` and `8462b442`); on another one, the installer tells you if it doesn't fit.
+- PengVIn already installed and running the game, with its NVK driver and **DLSS** as the upscaler. This version was built for PengVIn 0.3.4 (`058be653`), the Jan 1 stable, and played on it (it also carries patches for `1188c08f`, `d0ee89f1` and `8462b442`); on another one, the installer tells you if it doesn't fit.
 - An up-to-date Linux (glibc 2.43 or newer), with `git`, `cargo`, `cc`, `glslangValidator`, `python3` and `numpy`.
 - **Your own copy of `nvngx_dlssnr.dll`, version 310.9.16.** It is not included because it belongs to NVIDIA and can't be redistributed. The installer checks the version.
 
@@ -21,9 +21,9 @@ A Linux port of [JanBlade's F5](https://github.com/janblade/OptiScaler-F5-DLSSNR
 bash install.sh
 ```
 
-It generates the network from the DLL, tests it on your GPU and builds PengVIn with F5. The build now uses every core (fewer if little memory is free). It took about 6 minutes on a Ryzen 5 5500 before that change, and can take longer the first time. After that you can delete the folder.
+It generates the network and the **VI pretest** model from the DLL, tests the network on your GPU and builds PengVIn with F5. The build now uses every core (fewer if little memory is free). It took about 6 minutes on a Ryzen 5 5500 before that change, and can take longer the first time. After that you can delete the folder.
 
-Updating from an older version of this mod? Do the same with the new ZIP. Your settings are kept. Coming from 0.4 or older, put the DLL in the folder one more time, because Preset A's network has to be generated from it.
+Updating from an older version of this mod? Do the same with the new ZIP. Your settings are kept. Coming from 0.4 or older, put the DLL in the folder one more time, because Preset A's network has to be generated from it. **VI pretest**, new in 0.6.5.1, also needs the DLL in the folder once; without it F5 installs as before, without that model.
 
 ## AMD (experimental)
 
@@ -63,7 +63,7 @@ Since 0.6.1 the menu has two layouts, with PengVIn's own look:
 - **Simple** opens first. It has the everyday settings: on and off, quality, style, strength, performance, the HUD and the menu itself, and it shows what Neural Rendering costs right now.
 - **Advanced** is the complete menu, with every page and option. The red **Advanced** card at the top of **Status & Presets** opens it, and the **Simple** card in the same place goes back. Your choice is remembered.
 
-The settings named below are in **Advanced**. The old small panel and the themes are still there, in the **Menu** tab. While the menu is open, a controller works too: D-pad, A, B, and L1/R1 to change tabs. It still opens with **Insert**.
+The settings named below are in **Advanced**. The old small panel and the themes are still there, in the **Menu** tab. While the menu is open, a controller works too: D-pad, A, B, and L1/R1 to change tabs. It opens with **Insert** or, since 0.6.5, from the controller: hold **View** (Select, Share) and press the right stick. The same closes it, and **Menu** has a switch to turn that off. The game still gets the View press that starts it.
 
 The menu can also be in Portuguese: it starts in English, and **Menu** > **Menu language** (in Advanced, **Misc**) switches it. Common gaming terms stay in English.
 
@@ -71,6 +71,8 @@ The menu can also be in Portuguese: it starts in English, and **Menu** > **Menu 
 - **Preset** chooses the network. **Preset A** is the larger, older one: it changes the scene and its lighting more, and costs about 70% more time per pass. **Preset B** is the newer, lighter one. **Default** runs B.
 - **Local Tone** sets how much the scene's lighting changes, **Local Structure** the fine detail. Above 1, structure gets stronger on Preset A, but on Preset B it weakens the whole effect: keep it at 1 or less there and raise tone.
 - **Quality** has five levels since 0.6.2: **High FP** (Finished Picture), **High**, **Medium**, **Low** and **Potato**. A click replaces the other Neural Rendering settings, the look included. F5LUT and Superior Scaling's stabilizer stay as they are.
+- **Target FPS**, new in 0.6.5, in **Performance** in Simple: choose an FPS, and Neural Rendering works at 85% and then 70% of the size you chose while the game is below it. When there is room it goes back up. Style and strength do not change. It is off by default. It can only save part of what Neural Rendering costs, so it will not take a game that is far below 60 to 60, and the menu says when it has reached its limit. The FPS is the game's own, without frame generation's frames. On AMD it is experimental: the effect goes away for a few seconds at each change, at most once a minute.
+- **Clean camera cuts**, new in 0.6.5 and on by default (in Advanced, **NR Options**): when the camera cuts and the game does not say so, Neural Rendering starts over, so the old scene does not show through the new one.
 - Too slow? Pick a lower **Quality**, or use Preset B, 1 pass, then a lower **Model resolution** with **Superior Scaling**, then **Before Super Resolution**.
 - Still shimmering? Raise **Stability** (0.60 by default), just above **Pass 1**. If fast-moving things look soft, lower it.
 - Trails behind moving things? Lower **Memory** (0.85 by default), below **Stability**. Lower also weakens the effect; 1 is the strongest effect with the longest trail. **Local Structure** above 1 lengthens trails on Preset B.
@@ -83,6 +85,16 @@ The menu can also be in Portuguese: it starts in English, and **Menu** > **Menu 
 - **Compare & Debug** shows the game with and without the effect, side by side or with a wipe, and can hold a frame.
 - **Image > Fake HDR**, **F5LUT** and the **Magnifier** also work with Neural Rendering off.
 - Blotchy skin? Lower **Skin Structure** and **Local Structure** to 1.
+
+## VI pretest
+
+A second look for **Preset B**, new in 0.6.5.1, for NVIDIA cards. `bash install.sh` builds it from your DLL and turns it on, unless you had already chosen another model.
+
+- To change it: **Advanced**, **Passes**, **Model weights**, **Preset B weights**. **Stock (the DLL's own)** is NVIDIA's model.
+- It only works with **Preset B** or **Default**. Choosing a **Quality** level turns it off, because a level replaces the model too: pick **VI pretest** in the list again, with Preset B.
+- It lifts the darkest areas a little in dark scenes.
+- It is not available on AMD.
+- It is **not our own training**: it is janblade's **RealPhoto-R7-EMA500** under another name, unchanged. It is for **non-commercial use only** and has its own terms, in `pesos/VI pretest/NOTICE.txt`.
 
 ## Superior Scaling
 
@@ -104,7 +116,8 @@ On Windows the stabilizer is an NVIDIA DLSS of F5's own, which is not possible h
 
 - How fast it runs on anything other than the RTX 5070, and whether it works on cards nobody has tried.
 - Output to an HDR display has not been tested.
-- 0.6.2 has been checked on a test bench and tried only briefly in a game, on an RTX 5070. Its AMD changes have not run on a real AMD card yet.
+- 0.6.5 has been checked on a test bench with an RTX 5070, and what is new in it has not been through a long game session yet. The target FPS has not run on a real AMD card, nor have the AMD changes of 0.6.2.
+- PengVIn 0.3.4 has its own sharpening for DLSS and Apex NR. With **Before** or **After Super Resolution** it runs after F5, so the two add up. If the picture looks harsh, lower PengVIn's first.
 - PengVIn's new **Apex NR** upscaler, added in `1188c08f`, has not been tried in a game with F5. The code lets **Before** and **After Super Resolution** run around it. If something looks wrong, use DLSS or **Finished Picture**.
 - Games that upscale on a compute queue only work with **Finished Picture**; the log says so.
 - There is still some light flickering, more so with **Structure Hint**, **Local Tone** or **Skin Structure** turned up.
@@ -116,7 +129,7 @@ On Windows the stabilizer is an NVIDIA DLSS of F5's own, which is not possible h
 
 ## Report a problem
 
-Open an issue with your GPU, resolution, the settings you used, what you saw, and the `GPU:` and `Time per pass` lines from the installer. If you can, add a screenshot and the newest log from `~/.local/state/PengVIn/runs/`. Read the log before sending it: its paths can contain your user name. Never attach the NVIDIA DLL.
+In **Status & Presets**, **Create report** writes a text file to `reports/` in F5's folder, with your card, driver, settings and timings and without your user name or folders. Nothing is sent: read it and attach it. Open an issue with your GPU, resolution, the settings you used, what you saw, and the `GPU:` and `Time per pass` lines from the installer. If you can, add a screenshot and the newest log from `~/.local/state/PengVIn/runs/`. Read the log before sending it: its paths can contain your user name. Never attach the NVIDIA DLL.
 
 ## Remove
 
@@ -126,4 +139,4 @@ Open an issue with your GPU, resolution, the settings you used, what you saw, an
 
 ## License
 
-GPL-3.0. You can share this folder with its license files, **without** the DLL and without the `data`, `data-a`, `plan` and `plan-a` files the installer generates. The source code is in `fonte/`, the PengVIn patch in `patch/`. Credits are in [CREDITS.md](CREDITS.md). Built with help from Claude (AI).
+GPL-3.0, except `pesos/VI pretest`, which is for non-commercial use only and has its own notice. You can share this folder with its license files, **without** the DLL and without the `data`, `data-a`, `plan`, `plan-a` and `.f5` files the installer generates. The source code is in `fonte/`, the PengVIn patch in `patch/`. Credits are in [CREDITS.md](CREDITS.md). Built with help from Claude (AI).

@@ -75,6 +75,7 @@ int main(int n, char** v)
         else if (k == "move" || k == "click") { sscanf(p.c_str(), "%f,%f", &mx, &my); frame(); frame(); if (k == "click") { held = 1; frame(); frame(); held = 0; frame(); frame(); } }
         else if (k == "down" || k == "up") { held = k == "down"; frame(); frame(); }
         else if (k == "pad") { static pengvin_pad_t none {}; cb.on_gamepad(cb.user, 0, true, &none); frame(); pengvin_pad_t b {}; b.buttons = (uint32_t) std::stoul(p, nullptr, 0); cb.on_gamepad(cb.user, 0, true, &b); frame(); frame(); cb.on_gamepad(cb.user, 0, true, &none); frame(); frame(); }
+        else if (k == "hold") { pengvin_pad_t b {}; b.buttons = (uint32_t) std::stoul(p, nullptr, 0); const uint32_t kept = cb.on_gamepad(cb.user, 0, true, &b); frame(); frame(); printf("hold %#x: kept from the title %#x, focus %d\n", b.buttons, kept, focusOn); }
         else if (k == "wheel") { cb.on_mouse(cb.user, 0, 0, 0, std::stoi(p)); frame(); frame(); }
         else if (k == "shot") { gPaint = true; frame(); gPaint = false; const std::string f = std::string(v[2]) + p + ".png"; write_png(f.c_str(), W, H, fb.data()); printf("%s: meshes %zu tris %zu canvases %zu badTex %zu focus %d cursor %d block %x\n", f.c_str(), meshes, tris, canvases.size(), badTex, focusOn, cursorOn, blocked); }
     }

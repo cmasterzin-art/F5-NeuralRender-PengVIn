@@ -3,6 +3,7 @@
 #include <dlssnr/DlssNrFeature_Vk.h>
 #include "f5_memory.h"
 #include "f5_model.h"
+#include "f5_report.h"
 #include "meter.h"
 #include <dirent.h>
 #include <thread>
@@ -67,7 +68,8 @@ void Report(std::string f5)
         for (auto& [name, t] : now.by) { const auto i = last.by.find(name); const double p = std::max(0.0, (t.first - (i == last.by.end() ? 0 : i->second.first)) / seconds / 10); all += p; most.push_back({ p, std::format("{} x{} {:.0f}%", name, t.second, p) }); }
         std::sort(most.rbegin(), most.rend()); cpu = std::format("processor {:.0f}% (100 = one core):", all); for (size_t i = 0; i < std::min<size_t>(most.size(), 10); ++i) cpu += (i ? ", " : " ") + most[i].second;
     }
-    last = std::move(now); fprintf(stderr, "F5-METER %s; %s\n", f5.c_str(), Card().c_str()); if (!cpu.empty()) fprintf(stderr, "F5-METER %s\n", cpu.c_str());
+    last = std::move(now); f5 += "; " + Card(); F5Report::Keep(f5); if (!cpu.empty()) F5Report::Keep(cpu);
+    fprintf(stderr, "F5-METER %s\n", f5.c_str()); if (!cpu.empty()) fprintf(stderr, "F5-METER %s\n", cpu.c_str());
 }
 }
 long long F5Meter::Clock() { return Now(CLOCK_MONOTONIC); }
@@ -105,6 +107,7 @@ F5Meter::Call::~Call()
     auto line = std::format("{:.1f} calls/s (the host asks before and after its upscaler), {:.1f} network runs/s, {} passes' networks, graphics {:.2f} ms a picture, processor {:.3f} ms a call (longest {:.2f}, {} over 4, longest wait for the menu {:.2f}), F5's own memory {} MB", g_sum.calls / seconds, pictures / seconds, c.features,
                             g_gpuSeen ? g_gpu / g_gpuSeen : 0.0, g_sum.cpu * 1e-6 / g_sum.calls, g_sum.worst * 1e-6, g_sum.slow, g_sum.held * 1e-6, F5Memory::Bytes() >> 20);
     if (auto& g = g_stages; g.count) { line += std::format(", card: {:.2f} ms ahead of the network, {:.2f} network, {:.2f} composing, {:.2f} stability and effects", g.sum[NetworkFrom] / g.count, g.sum[NetworkTo] / g.count, g.sum[Resolved] / g.count, g.sum[End] / g.count); std::fill(g.sum, g.sum + Stages, 0.0); g.count = 0; }
+    if (const auto p = DlssNr::PaceVk(); p.target > 0) line += std::format(", target {:.0f}: {:.1f} FPS of the title's own at {:.0f}% of the picture ({:.0f}% chosen), {} changes", p.target, p.fps, p.scale * 100, p.chosen * 100, p.changes);
     if (finished) line += std::format(", {} of {} finished pictures without motion vectors", blind, finished);
     finished = blind = 0; g_sum = {}; g_since = end; g_ran = c.evaluated; g_gpu = 0; g_gpuSeen = 0;
     if (const auto parts = F5Host::NetworkParts(); !parts.empty()) line += "\nF5-METER network in parts: " + parts;
