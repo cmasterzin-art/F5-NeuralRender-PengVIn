@@ -17,7 +17,7 @@ VkPhysicalDevice g_gpu; VkDevice g_device; F5Host::TitleMotion g_title; std::fil
 std::atomic<unsigned long long> g_evaluated, g_answers, g_resets; std::atomic<unsigned> g_features; unsigned long long g_frame;
 struct Feature { Backend net; Backend::Tuning tuning; F5Amd::Net* amd = nullptr; unsigned w = 0, h = 0; bool large = false; /* as asked for */ std::string set; ~Feature() { F5Amd::Drop(amd, true); } };
 struct Kept { std::unique_ptr<Feature> f; }; std::vector<Kept> g_kept; unsigned g_keep; bool g_took; // the oldest first
-std::string g_set[2], g_log; int g_got[2]; // the weights sets of Preset A and B (UTF-8 folders), and what became of them
+std::string g_set[2], g_log; std::atomic<int> g_got[2]; // the weights sets of Preset A and B (UTF-8 folders), and what became of them
 void Trim(size_t most) { while (g_kept.size() > most) g_kept.erase(g_kept.begin()); }
 const auto& InfoOf(void* r) { return static_cast<NVSDK_NGX_Resource_VK*>(r)->Resource.ImageViewInfo; }
 }
@@ -82,8 +82,7 @@ void* dlssnr_vk_create(void*, void*, unsigned int w, unsigned int h, int preset,
     Trim(g_keep);
     if (F5Amd::On())
     {
-        if (!set.empty()) { g_got[isB] = 2; g_log += "weights sets are not for the AMD network; the stock weights run\n"; }
-        auto f = std::make_unique<Feature>(); f->w = w; f->h = h; f->large = preset == 1; f->set = set; f->amd = F5Amd::Make(w, h, preset == 1); if (!f->amd) return nullptr;
+        auto f = std::make_unique<Feature>(); f->w = w; f->h = h; f->large = preset == 1; f->set = set; f->amd = F5Amd::Make(w, h, preset == 1, set, &g_got[isB]); if (!f->amd) return nullptr;
         ++g_features; return f.release();
     }
     // As the library: 1 is Preset A, the older and larger network; 2 is Preset B, the newer one, which Default means in version 310.9

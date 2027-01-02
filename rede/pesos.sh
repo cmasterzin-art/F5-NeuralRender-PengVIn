@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pesos.sh <nvngx_dlssnr.dll 310.9.16> <folder of a weights set>: makes the file F5 on Linux reads (WEIGHTS_CC_SMALL_FP8.B363EDC9.f5) from the set's .diff
+# pesos.sh <nvngx_dlssnr.dll 310.9.16> <folder of a weights set> [amd]: makes the file F5 on Linux reads (WEIGHTS_CC_SMALL_FP8.B363EDC9.f5; for AMD cards, .amd.bin) from the set's .diff
 # and your own copy of the NVIDIA DLL, which is only read. The result holds NVIDIA's weights with the set's changes: it is for this computer, do not pass it on.
 set -euo pipefail
 aqui=$(dirname "$(realpath "$0")"); dll=$(realpath "$1"); pasta=$(realpath "$2"); export PYTHONDONTWRITEBYTECODE=1 NETWORK=CC_SMALL_FP8 N=CC_SMALL_FP8; K=WEIGHTS_CC_SMALL_FP8; diff=$pasta/$K.B363EDC9.diff
@@ -15,5 +15,6 @@ python3 unpack_vit.py --artifacts "$t" --output "$t/unpacked-vit" >/dev/null
 python3 unpack_preblock.py "$t/inventory/weights/block0.layer0.layer.bin" "$t/unpacked-preblock" >/dev/null
 python3 unpack_postblock.py "$t/inventory/weights/block30.layer0.layer.bin" "$t/unpacked-postblock" >/dev/null
 python3 pack_model.py --root "$t" --list "model-files-$N.txt" --out "$t/m.bin" >/dev/null
+if [[ ${3:-} == amd ]]; then mv -fT -- "$t/m.bin" "$pasta/$K.B363EDC9.amd.bin"; echo "ready: ${pasta##*/}"; exit; fi
 COMPACT=1 python3 graph.py "$t/m.bin" "$t/n" >/dev/null
 python3 pesos.py fechar "$t/m.bin" "$t/n/data" "$t/pronto"; mv -fT -- "$t/pronto" "$pasta/$K.B363EDC9.f5"; echo "ready: ${pasta##*/}"

@@ -126,6 +126,24 @@ bool Fits(int network)
     }
     catch (const std::exception& e) { LOG_ERROR("neural provider: {} of DLSSNR-AMD 0.1.2 could not be made: {}", file, e.what()); return false; }
 }
+// A weights set for Preset B: rede/pesos.sh makes the plain network's model file with the set's changes in it. It runs with the plain kernels, in a folder of its own
+// made of links to the others' (so nothing of the installed model is touched), whichever level is installed: an optimized level has other weights, which a set does not fit.
+constexpr const char* SetFile = "WEIGHTS_CC_SMALL_FP8.B363EDC9.amd.bin";
+int SetKind(const std::filesystem::path& file) // DlssNr::WeightsOutcome's answers
+{
+    std::error_code ec; const uint64_t bytes = std::filesystem::file_size(file, ec); if (ec) return 2;
+    std::ifstream f(file, std::ios::binary); char kind[8] {}; uint32_t count = 0, pad = 0; if (!f.read(kind, 8) || !f.read((char*) &count, 4) || !f.read((char*) &pad, 4)) return 4;
+    if (memcmp(kind, "NRMODEL1", 8) || !count || count > 4096) return 4;
+    for (uint32_t i = 0; i < count; ++i) { uint32_t n = 0; uint64_t from = 0, size = 0; if (!f.read((char*) &n, 4) || n > 512 || !f.seekg(n, std::ios::cur) || !f.read((char*) &from, 8) || !f.read((char*) &size, 8) || from > bytes || size > bytes - from) return 4; }
+    return 1;
+}
+std::filesystem::path SetRoot(const std::filesystem::path& file)
+{
+    namespace fs = std::filesystem; const std::string all = file.string(); char tag[24]; snprintf(tag, sizeof tag, "%016llx", (unsigned long long) std::hash<std::string> {}(all));
+    const fs::path root = g_mine.root / "sets" / tag, to = root / "dlssnr-amd"; fs::create_directories(to); std::error_code ec;
+    auto link = [&](const fs::path& target, const fs::path& at) { if (fs::read_symlink(at, ec) == target) return; fs::remove(at, ec); fs::create_symlink(target, at); };
+    link(g_mine.root / "dlssnr-amd" / "shaders", to / "shaders"); link(file, to / "CC_SMALL_FP8.bin"); return root;
+}
 bool Prepare()
 {
     namespace fs = std::filesystem; auto& m = g_mine; if (m.tried) return m.broken.empty(); m.tried = true;
@@ -151,7 +169,7 @@ bool Prepare()
 struct F5Amd::Net
 {
     enum State { Building, Ready, Failed };
-    uint32_t w = 0, h = 0; int network = -1, layers = 0; void* runtime = nullptr; std::unique_ptr<Backend> own; bool rests = false, large = false; Net* next = nullptr; std::atomic<int> state { Building }; std::atomic<bool> gone { false }; std::thread worker; bool fresh = true, estimated = false; Controls last {}; unsigned age = 0;
+    uint32_t w = 0, h = 0; int network = -1, layers = 0; void* runtime = nullptr; std::unique_ptr<Backend> own; bool rests = false, large = false; std::string set; std::atomic<int>* got = nullptr; Net* next = nullptr; std::atomic<int> state { Building }; std::atomic<bool> gone { false }; std::thread worker; bool fresh = true, estimated = false; Controls last {}; unsigned age = 0;
     ~Net() { if (worker.joinable()) worker.join(); delete next; own.reset(); if (runtime) g_api.destroy(runtime); }
 };
 namespace
@@ -164,10 +182,10 @@ bool F5Amd::On() { return g_on; }
 bool F5Amd::Bare() { return g_on && g_bare; }
 std::string F5Amd::Status() { std::lock_guard l(g_say); return g_status; }
 
-F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
+F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large, const std::string& set, std::atomic<int>* got)
 {
     if (!g_host.at.device) return nullptr;
-    auto n = std::make_unique<Net>(); n->w = w; n->h = h; n->large = large; n->rests = Config::Instance()->DlssNrVitEvery.value_or_default() > 1; const int want = large ? 0 : 1, other = 1 - want;
+    auto n = std::make_unique<Net>(); n->w = w; n->h = h; n->large = large; n->set = set; n->got = got; n->rests = Config::Instance()->DlssNrVitEvery.value_or_default() > 1; const int want = large ? 0 : 1, other = 1 - want;
     n->network = g_host.at.network[want]; n->layers = g_host.at.layers[want];
     if (n->network < 0 && g_host.at.network[other] >= 0) { n->network = g_host.at.network[other]; n->layers = g_host.at.layers[other]; LOG_WARN("neural provider: Preset {} is not installed with DLSSNR-AMD; the other one runs", large ? "A" : "B"); }
     if (n->network < 0) { Say("DLSSNR-AMD has no model installed."); LOG_ERROR("neural provider: DLSSNR-AMD has no model"); return nullptr; }
@@ -182,16 +200,34 @@ F5Amd::Net* F5Amd::Make(uint32_t w, uint32_t h, bool large)
         std::lock_guard one(g_making); auto Say = [mine](std::string s) { if (mine == g_newest) ::Say(std::move(s)); };
         if (n->gone) { Say({}); n->state.store(Net::Failed, std::memory_order_release); return; }
         char why[512] = ""; static const bool adapter = getenv("F5_AMD_ADAPTER") != nullptr;
-        if (!adapter && Prepare() && Fits(n->network) && Levels(n->network, n->layers))
+        auto run = [&](int network, int layers, const std::string& models)
         {
             // 0 and 3: SILVER_AARDWOLD and its optimized version, the larger network
-            auto b = std::make_unique<Backend>(); b->gpu = host.gpu; b->d = host.device; b->sceneW = n->w; b->sceneH = n->h; b->scale = 1; b->large = n->network == 0 || n->network == 3; const std::string models = g_mine.root.string();
-            const F5NetMake make { sizeof make, host.family, n->w, n->h, host.instance, host.gpu, host.device, host.queue, host.queueContext, host.lock, host.unlock, models.c_str(), n->network, n->layers, n->rests };
+            auto b = std::make_unique<Backend>(); b->gpu = host.gpu; b->d = host.device; b->sceneW = n->w; b->sceneH = n->h; b->scale = 1; b->large = network == 0 || network == 3;
+            const F5NetMake make { sizeof make, host.family, n->w, n->h, host.instance, host.gpu, host.device, host.queue, host.queueContext, host.lock, host.unlock, models.c_str(), network, layers, n->rests };
             if (const int rc = b->init(F5Host::ModelRoot() / "amd", g_mine.call, make, why, sizeof why); !rc)
             {
-                LOG_INFO("neural provider: F5's AMD network is ready, {}x{}, bottom {}", n->w, n->h, b->keeps ? "may rest" : "always runs"); g_bare = false; n->own = std::move(b); Say({}); n->state.store(Net::Ready, std::memory_order_release); return;
+                LOG_INFO("neural provider: F5's AMD network is ready, {}x{}, bottom {}", n->w, n->h, b->keeps ? "may rest" : "always runs"); g_bare = false; n->own = std::move(b); return true;
             }
-            else LOG_ERROR("neural provider: F5's AMD network could not be built ({}): {}; DLSSNR-AMD's adapter runs instead", rc, why);
+            else LOG_ERROR("neural provider: F5's AMD network could not be built ({}): {}", rc, why);
+            return false;
+        };
+        auto ready = [&] { Say({}); n->state.store(Net::Ready, std::memory_order_release); };
+        if (!n->set.empty())
+        {
+            namespace fs = std::filesystem; const fs::path file = fs::path(n->set) / SetFile; const std::string name = fs::path(n->set).filename().string(); int kind = n->large ? 2 : SetKind(file);
+            if (kind == 1)
+            {
+                bool ran = false; try { ran = !adapter && Prepare() && run(1, 1, SetRoot(file).string()); } catch (const std::exception& e) { LOG_ERROR("neural provider: the folder of the weights set could not be made: {}", e.what()); }
+                if (ran) { LOG_INFO("neural provider: Model B weights: served from {}", name); if (n->got) *n->got = 1; ready(); return; }
+                kind = 8;
+            }
+            LOG_WARN("neural provider: weights set {} is not in use ({}); the stock weights run", name, kind); if (n->got) *n->got = kind;
+        }
+        if (!adapter && Prepare() && Fits(n->network) && Levels(n->network, n->layers))
+        {
+            if (run(n->network, n->layers, g_mine.root.string())) { ready(); return; }
+            LOG_WARN("neural provider: DLSSNR-AMD's adapter runs instead");
         }
         g_bare = true; why[0] = 0; if (!Open()) { n->state.store(Net::Failed, std::memory_order_release); return; }
         n->runtime = g_api.create(host.instance, host.gpu, host.device, host.queue, host.family, host.queueContext, host.lock, host.unlock, root.c_str(), n->w, n->h, VK_FORMAT_R16G16B16A16_SFLOAT, n->network, n->layers, why, sizeof why);
@@ -249,7 +285,7 @@ int F5Amd::Record(Net* n, VkCommandBuffer cmd, Picture in, Picture out, const Ve
 Backend* F5Amd::Own(Net*& n, bool rests)
 {
     if (n->state.load(std::memory_order_acquire) != Net::Ready || !n->own) return nullptr;
-    if (rests && !n->rests && !n->next && !Rdna3()) n->next = Make(n->w, n->h, n->large); // the switch was turned on: this one runs until the other is there
+    if (rests && !n->rests && !n->next && !Rdna3()) n->next = Make(n->w, n->h, n->large, n->set, n->got); // the switch was turned on: this one runs until the other is there
     if (auto* next = n->next)
     {
         const int state = next->state.load(std::memory_order_acquire);

@@ -11,5 +11,6 @@ It was fine-tuned from NVIDIA's model, in part on photos from the Flickr-Faces-H
 training. The set contains no photos. NVIDIA did not make it and does not endorse it.
 
 The .diff holds only the set's changes and none of NVIDIA's weights. The installer adds them to the weights in your own
-nvngx_dlssnr.dll 310.9.16 and writes the .f5 file on your computer. That .f5 contains NVIDIA's weights: do not share it.
+nvngx_dlssnr.dll 310.9.16 and writes the result on your computer (a .f5 file, or .amd.bin on AMD cards). That file contains NVIDIA's
+weights: do not share it.
 The original text that came with the set is in Original-README.txt.

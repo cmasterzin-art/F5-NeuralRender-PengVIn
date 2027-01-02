@@ -31,10 +31,11 @@ Já tem uma versão anterior do mod? Faça o mesmo com o ZIP novo. Suas opções
 
 Na AMD, o menu e os passes do F5 rodam em volta da rede do [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD), de mochizuki0323, que o próprio PengVIn instala.
 
-1. No PengVIn oficial, abra **Graphics Components** e instale **Patched RADV** e **Neural rendering (DLSSNR-AMD)**. Se ele pedir a sua `nvngx_dlssnr.dll`, é ali que ela entra; a pasta do F5 não precisa dela. Ligue também um upscaler.
+1. No PengVIn oficial, abra **Graphics Components** e instale **Patched RADV** e **Neural rendering (DLSSNR-AMD)**. Se ele pedir a sua `nvngx_dlssnr.dll`, é ali que ela entra. Ligue também um upscaler.
 2. Confira se o Neural rendering do próprio PengVIn funciona no jogo. Se não funcionar, o F5 também não vai.
-3. Feche tudo e rode `bash install.sh` na pasta do F5.
-4. Abra **PengVIn with F5** e deixe **Neural Rendering** ligado no launcher: na AMD essa opção ainda importa. No jogo, **Insert** abre o menu do F5.
+3. Ponha uma cópia da sua `nvngx_dlssnr.dll` (versão 310.9.16) também na pasta do F5: o modelo **VI pretest** é montado a partir dela. Sem ela, o F5 instala sem esse modelo.
+4. Feche tudo e rode `bash install.sh` na pasta do F5.
+5. Abra **PengVIn with F5** e deixe **Neural Rendering** ligado no launcher: na AMD essa opção ainda importa. No jogo, **Insert** abre o menu do F5.
 
 O que muda em relação à NVIDIA:
 
@@ -88,12 +89,12 @@ O menu também pode ficar em português: ele vem em inglês, e **Menu** > **Menu
 
 ## VI pretest
 
-Um segundo visual para o **Preset B**, novo na 0.6.5.1, para placas NVIDIA. O `bash install.sh` monta esse modelo a partir da sua DLL e o liga, a não ser que você já tenha escolhido outro. Quem já usava o mod precisa pôr a DLL na pasta mais uma vez; sem ela, o F5 instala como antes, sem esse modelo.
+Um segundo visual para o **Preset B**, novo na 0.6.5.1, para placas NVIDIA e AMD. O `bash install.sh` monta esse modelo a partir da sua DLL e o liga, a não ser que você já tenha escolhido outro. Quem já usava o mod precisa pôr a DLL na pasta mais uma vez; sem ela, o F5 instala como antes, sem esse modelo.
 
 - Para trocar: **Advanced**, **Passes**, **Model weights**, **Preset B weights**. **Stock (the DLL's own)** é o modelo da NVIDIA.
 - Só funciona com **Preset B** ou **Default**. Escolher um nível de **Quality** o desliga, porque o nível troca também o modelo: escolha **VI pretest** na lista de novo, com o Preset B.
 - Ele clareia um pouco as áreas mais escuras em cenas escuras.
-- Não está disponível na AMD.
+- Na AMD ele roda na rede normal do Preset B, seja qual for o nível instalado no PengVIn. Se você usa a otimizada, a rede fica mais lenta: cerca de 5,3 ms em vez de 4,2 ms em 1440p numa RX 9070 XT, pelos números do próprio DLSSNR-AMD. Para voltar, escolha **Stock**. Ele foi conferido com a rede da RX 9000 emulada numa RTX 5070 e **ainda não rodou numa placa AMD de verdade**.
 - **Não é um treino nosso**: é o **RealPhoto-R7-EMA500**, de janblade, com outro nome e sem alteração. É **só para uso não comercial** e tem termos próprios, em `pesos/VI pretest/NOTICE.txt`.
 
 ## Superior Scaling
@@ -138,4 +139,4 @@ Em **Status & Presets**, **Create report** grava um arquivo de texto em `reports
 
 ## Licença
 
-GPL-3.0, menos `pesos/VI pretest`, que é só para uso não comercial e tem aviso próprio. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data`, `data-a`, `plan`, `plan-a` e `.f5` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITS.md`.
+GPL-3.0, menos `pesos/VI pretest`, que é só para uso não comercial e tem aviso próprio. Você pode repassar esta pasta com os arquivos de licença, **sem** a DLL e sem os arquivos `data`, `data-a`, `plan`, `plan-a`, `.f5` e `.amd.bin` que o instalador gera. O código está em `fonte/`. Créditos em `CREDITS.md`.

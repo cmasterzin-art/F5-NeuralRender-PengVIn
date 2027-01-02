@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <vulkan/vulkan.h>
+#include <atomic>
 #include <string>
 struct Backend;
 namespace F5Amd
@@ -14,7 +15,8 @@ struct Picture { VkImage image; VkImageLayout layout; };
 struct Vectors { VkImage image = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; uint32_t width = 0, height = 0; float scale[2] {}; }; // SHADER_READ_ONLY_OPTIMAL
 struct Tuning { float intensity = 1, structure = 1, tone = 1, skin = -1; int style = 0; bool mask = true; };
 struct Net;
-Net* Make(uint32_t w, uint32_t h, bool large); // built on a thread of its own; until it is done the picture passes unchanged
+// `set`: the folder of a weights set for Preset B, or nothing; `got`: what became of it (DlssNr::WeightsOutcome), written when it is known.
+Net* Make(uint32_t w, uint32_t h, bool large, const std::string& set = {}, std::atomic<int>* got = nullptr); // built on a thread of its own; until it is done the picture passes unchanged
 int Record(Net*, VkCommandBuffer, Picture in, Picture out, const Vectors&, bool reset, const Tuning&, unsigned long long frame, unsigned pass); // 1 the network ran, 0 not yet, -1 failed
 Backend* Own(Net*&, bool rests); // F5's own network once it is built, else null; `rests`: its bottom is to rest every other frame, for which it may be built anew
 void Drop(Net*, bool idle = false); // let go some frames later, or at the next call if the card is idle; one that is not built yet never will be

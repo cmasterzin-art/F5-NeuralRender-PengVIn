@@ -44,21 +44,16 @@ if [[ $placa != AMD* ]]; then
 if ! certa "$X/f5/neural" && ! pesos && [[ ! -f $dll && -f $X/f5/neural/data ]]; then para 'This version also has Preset A, the larger network, which is not on this computer yet. It needs nvngx_dlssnr.dll version 310.9.16 one more time: put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll'; fi
 certa "$X/f5/neural" || pesos || [[ -f $dll ]] || para "nvngx_dlssnr.dll version 310.9.16 is missing. Put it in this folder or run: bash install.sh /path/to/nvngx_dlssnr.dll"
 fi
-echo "==> Copying to $X"
-mkdir -p "$X/f5" && cp -r -- "$aqui/f5/." "$X/f5/" && rm -rf -- "${X:?}/patch" && cp -r -- "$aqui/patch" "$X/patch" && cp -- "$aqui/f5-pengvin" "$X/.f5-pengvin" && chmod 755 "$X/.f5-pengvin" && mv -fT -- "$X/.f5-pengvin" "$X/f5-pengvin" || para 'Could not copy the files.'
-if [[ $placa == AMD* ]]; then : > "$X/amd"; exec "$X/f5-pengvin"; fi
-rm -f -- "$X/amd"
-if ! certa "$X/f5/neural" && pesos; then echo '==> Renewing the network file'; python3 "$aqui/rede/replan.py" "$X/f5/neural" || true; fi
-if ! certa "$X/f5/neural"; then echo '==> Generating the network from your DLL'; bash "$aqui/rede/gerar.sh" "$dll" "$X/f5/neural" || para 'Could not generate the network.'; fi
-echo '==> Testing the network on your GPU'
-python3 "$aqui/prova/prova.py" "$X/f5" || para 'The network did not give the expected result on this GPU, so F5 was not installed. Please open a GitHub issue with the lines above.'
-# The look "VI pretest": its changes are added to the weights in your DLL. If this fails, F5 installs without it.
+# The look "VI pretest": its changes are added to the weights in your DLL, in the format of this card's network. If this fails, F5 installs without it.
+modelo() {
+local somas=SHA256SUMS feito=WEIGHTS_CC_SMALL_FP8.B363EDC9.f5 tipo= r
+[[ $placa != AMD* ]] || { somas=SHA256SUMS.amd; feito=WEIGHTS_CC_SMALL_FP8.B363EDC9.amd.bin; tipo=amd; }
 nome='VI pretest'; D=${XDG_DATA_HOME:-$HOME/.local/share}/PengVIn/f5; W=$D/nr_weights/$nome
-pronto() { (cd "$W" 2>/dev/null && sha256sum --quiet -c "$aqui/pesos/$nome/SHA256SUMS") >/dev/null 2>&1; }
+pronto() { (cd "$W" 2>/dev/null && sha256sum --quiet -c "$aqui/pesos/$nome/$somas") >/dev/null 2>&1; }
 if ! pronto; then
   if [[ -f $dll ]]; then
     echo "==> Building the model \"$nome\" from your DLL"
-    mkdir -p "$W" && cp -- "$aqui/pesos/$nome"/* "$W/" && bash "$aqui/rede/pesos.sh" "$dll" "$W" && pronto || { rm -f -- "$W"/*.f5; echo "The model \"$nome\" could not be built. F5 works without it."; }
+    mkdir -p "$W" && cp -- "$aqui/pesos/$nome"/* "$W/" && bash "$aqui/rede/pesos.sh" "$dll" "$W" $tipo && pronto || { rm -f -- "$W/$feito"; echo "The model \"$nome\" could not be built. F5 works without it."; }
   else echo "The model \"$nome\" needs nvngx_dlssnr.dll 310.9.16 one more time, and it is not in this folder. F5 installs without it; to add it later, put the DLL here and run this again."; fi
 fi
 # Chosen once: if you pick another model later, updates respect that.
@@ -66,4 +61,14 @@ if pronto && [[ ! -e $W/.chosen ]]; then
   [[ ! -f $D/OptiScaler.ini ]] || cp -- "$D/OptiScaler.ini" "$D/OptiScaler.ini.before-vi-pretest"
   if r=$(python3 "$aqui/rede/ligar.py" "$D/OptiScaler.ini" "$nome"); then : > "$W/.chosen"; [[ $r != on ]] || echo "==> \"$nome\" is on for Preset B"; fi
 fi
+}
+echo "==> Copying to $X"
+mkdir -p "$X/f5" && cp -r -- "$aqui/f5/." "$X/f5/" && rm -rf -- "${X:?}/patch" && cp -r -- "$aqui/patch" "$X/patch" && cp -- "$aqui/f5-pengvin" "$X/.f5-pengvin" && chmod 755 "$X/.f5-pengvin" && mv -fT -- "$X/.f5-pengvin" "$X/f5-pengvin" || para 'Could not copy the files.'
+if [[ $placa == AMD* ]]; then : > "$X/amd"; modelo; exec "$X/f5-pengvin"; fi
+rm -f -- "$X/amd"
+if ! certa "$X/f5/neural" && pesos; then echo '==> Renewing the network file'; python3 "$aqui/rede/replan.py" "$X/f5/neural" || true; fi
+if ! certa "$X/f5/neural"; then echo '==> Generating the network from your DLL'; bash "$aqui/rede/gerar.sh" "$dll" "$X/f5/neural" || para 'Could not generate the network.'; fi
+echo '==> Testing the network on your GPU'
+python3 "$aqui/prova/prova.py" "$X/f5" || para 'The network did not give the expected result on this GPU, so F5 was not installed. Please open a GitHub issue with the lines above.'
+modelo
 exec "$X/f5-pengvin"
